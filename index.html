@@ -625,9 +625,11 @@ var TABS = [
   {id:"crm", label:"Baza kontaktów", group:"Narzędzia"},
   {id:"clientops", label:"Obsługa Klientów", group:"Narzędzia"},
   {id:"agent", label:"Agent AI", group:"Uśpione"},
+  {id:"automatyzacje", label:"Automatyzacje", group:"Narzędzia"},
   {id:"statystyki", label:"Statystyki", group:"Narzędzia"}
 ];
 var TAB_ICON_SVG = {
+  automatyzacje: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
   dashboard: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>',
   droga: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>',
   ceo: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21l1.5-7L2 9l7-.5L12 2l3 6.5 7 .5-3.5 5L20 21l-8-4-8 4z"/></svg>',
@@ -2890,9 +2892,10 @@ var RENDERERS = {
   clientops: renderClientOps,
   agent: renderAgentAI,
   ceo: renderCEO,
-  audyt: renderAudyt
+  audyt: renderAudyt,
+  automatyzacje: function(el){ if(window.renderAutomatyzacje) window.renderAutomatyzacje(el); else el.innerHTML = '<div class="card">Ładowanie…</div>'; }
 };
-var TITLES = {dashboard:"Pulpit", droga:"Droga", statystyki:"Statystyki", posty:"Posty",
+var TITLES = {automatyzacje:"Automatyzacje", dashboard:"Pulpit", droga:"Droga", statystyki:"Statystyki", posty:"Posty",
   instagram:"Instagram", facebook:"Facebook", zadania:"Zadania", kalendarz:"Kalendarz", finanse:"Finanse", nawyki:"Nawyki", klienci:"Klienci", crm:"Baza kontaktów", clientops:"Obsługa Klientów", agent:"Agent AI", ceo:"CEO", audyt:"Auto Audyt"};
 
 function renderAll(){
@@ -17439,6 +17442,469 @@ function init(){
 }
 init();
 </script>
+<script>
+/* ================= AUTOMATYZACJE → LEADY (zamiennik Zapiera, 2026-11-30) =================
+   Podgląd i edycja "Zapów" obsługiwanych przez Cloud Function leadySync (repo ~/zapier-zamiennik).
+   Konfiguracja: Firestore leady_konfiguracja/glowna {tryb, start, arkuszKontrolny, kanaly, zapy[]}.
+   Serwer czyta ją przy każdym przebiegu (co 2 min) — zmiany tutaj działają od następnego przebiegu. */
+var LEADY_KANALY_DOMYSLNE = {
+  "C0BPL7J4S31": "#spin-up-leady (Spin-Up)",
+  "C06G0CQ1CRW": "#izabela-efinowicz-leady (ESTILO)",
+  "C09HQDSUB2M": "#aleksandra-piróg-leady (JUMP)"
+};
+var LEADY_STRONY_DOMYSLNE = {
+  "666622419858424": "Jump Dance Studio",
+  "289678697733644": "Studio tańca JUMP",
+  "118595808800608": "Spin-Up Pole Dance & Fitness",
+  "107977569401284": "Szkoła Tańca Estilo"
+};
+var LEADY_POLA_STALE = [
+  {key:"created_time", label:"Data zgłoszenia (created_time)"},
+  {key:"ad_name", label:"Nazwa reklamy"},
+  {key:"campaign_name", label:"Nazwa kampanii"}
+];
+var leadyUI = {sub:"leady", cfg:null, loaded:false, loading:false, err:null, status:null, open:{},
+  pages:null, forms:{}, formQ:{}, sheets:{}, busy:false, msg:""};
+
+function leadyGraph(path, token){
+  var sep = path.indexOf("?")>=0 ? "&" : "?";
+  return fetch("https://graph.facebook.com/v25.0/"+path+sep+"access_token="+encodeURIComponent(token))
+    .then(function(r){ return r.json(); })
+    .then(function(d){ if(d.error) throw new Error(d.error.message); return d; });
+}
+function leadyLoadPages(){
+  if(leadyUI.pages || !window.__fbToken) return Promise.resolve(leadyUI.pages||{});
+  return leadyGraph("me/accounts?fields=id,name,access_token&limit=200", window.__fbToken).then(function(d){
+    var m = {}; (d.data||[]).forEach(function(p){ m[p.id] = {name:p.name, token:p.access_token}; });
+    leadyUI.pages = m; return m;
+  }).catch(function(e){ console.warn("Leady: strony FB", e); leadyUI.pages = {}; return {}; });
+}
+function leadyLoadForms(pageId){
+  if(leadyUI.forms[pageId]) return Promise.resolve(leadyUI.forms[pageId]);
+  return leadyLoadPages().then(function(pages){
+    var p = pages[pageId]; if(!p) return [];
+    return leadyGraph(pageId+"/leadgen_forms?fields=id,name,status,created_time&limit=200", p.token).then(function(d){
+      leadyUI.forms[pageId] = d.data||[]; return leadyUI.forms[pageId];
+    });
+  }).catch(function(e){ console.warn("Leady: formularze", e); return []; });
+}
+function leadyLoadQuestions(pageId, formId){
+  if(leadyUI.formQ[formId]) return Promise.resolve(leadyUI.formQ[formId]);
+  return leadyLoadPages().then(function(pages){
+    var p = pages[pageId]; if(!p) return [];
+    return leadyGraph(formId+"?fields=questions", p.token).then(function(d){
+      var q = (d.questions||[]).map(function(x){ return {key:x.key, label:x.label||x.key}; });
+      leadyUI.formQ[formId] = q; return q;
+    });
+  }).catch(function(e){ console.warn("Leady: pytania", e); return []; });
+}
+function leadyLoadSheet(ssId){
+  if(leadyUI.sheets[ssId]) return Promise.resolve(leadyUI.sheets[ssId]);
+  if(!window.__gcalToken) return Promise.resolve(null);
+  return fetch("https://sheets.googleapis.com/v4/spreadsheets/"+ssId+"?fields=properties.title,sheets.properties(sheetId,title)",
+    {headers:{Authorization:"Bearer "+window.__gcalToken}})
+    .then(function(r){ return r.ok ? r.json() : null; })
+    .then(function(d){
+      if(!d) return null;
+      var s = {title:d.properties.title, tabs:d.sheets.map(function(x){ return {gid:String(x.properties.sheetId), title:x.properties.title}; })};
+      leadyUI.sheets[ssId] = s; return s;
+    }).catch(function(){ return null; });
+}
+function leadyHeaderRow(ssId, tabTitle){
+  if(!window.__gcalToken) return Promise.resolve([]);
+  var range = encodeURIComponent("'"+tabTitle.replace(/'/g,"''")+"'!A1:Z1");
+  return fetch("https://sheets.googleapis.com/v4/spreadsheets/"+ssId+"/values/"+range, {headers:{Authorization:"Bearer "+window.__gcalToken}})
+    .then(function(r){ return r.ok ? r.json() : {}; }).then(function(d){ return (d.values&&d.values[0])||[]; }).catch(function(){ return []; });
+}
+
+function leadyReload(){
+  if(!window.leadyGetConfig){ leadyUI.err = "Połączenie z bazą jeszcze się ładuje…"; return Promise.resolve(); }
+  leadyUI.loading = true;
+  return Promise.all([window.leadyGetConfig(), window.leadyGetStatus()]).then(function(r){
+    leadyUI.cfg = r[0]; leadyUI.status = r[1]; leadyUI.loaded = true; leadyUI.err = null;
+    if(leadyUI.cfg && leadyUI.cfg.zapy){
+      var changed = false;
+      leadyUI.cfg.zapy.forEach(function(z){ if(!z.id){ z.id = "z_"+z.form; changed = true; } });
+      if(changed) window.leadySetConfig({zapy: leadyUI.cfg.zapy});
+    }
+  }).catch(function(e){ leadyUI.err = e.message||String(e); })
+    .then(function(){ leadyUI.loading = false; if(currentTab==="automatyzacje") renderAll(); });
+}
+function leadySave(patch, note){
+  Object.keys(patch).forEach(function(k){ leadyUI.cfg[k] = patch[k]; });
+  leadyUI.msg = "Zapisywanie…"; renderAll();
+  return window.leadySetConfig(patch).then(function(){
+    leadyUI.msg = (note||"Zapisano")+" ✓ — działa od następnego sprawdzenia (max 2 min).";
+  }).catch(function(e){
+    leadyUI.msg = "⚠️ Nie udało się zapisać: "+(e.message||e);
+  }).then(function(){ if(currentTab==="automatyzacje") renderAll(); });
+}
+function leadyKanalName(id){
+  var k = (leadyUI.cfg && leadyUI.cfg.kanaly) || LEADY_KANALY_DOMYSLNE;
+  return k[id] || LEADY_KANALY_DOMYSLNE[id] || id;
+}
+function leadyPageName(id){
+  if(leadyUI.pages && leadyUI.pages[id]) return leadyUI.pages[id].name;
+  return LEADY_STRONY_DOMYSLNE[id] || ("Strona "+id);
+}
+function leadyFormName(z){
+  var list = leadyUI.forms[z.page];
+  if(list){ var f = list.filter(function(x){ return x.id===z.form; })[0]; if(f) return f.name + (f.status!=="ACTIVE" ? " ("+f.status.toLowerCase()+")" : ""); }
+  return "Formularz "+z.form;
+}
+function leadyTabName(z){
+  var s = leadyUI.sheets[z.ss];
+  if(s){ var t = s.tabs.filter(function(x){ return x.gid===String(z.ws); })[0]; return s.title+" → "+(t?t.title:"gid "+z.ws); }
+  return "Arkusz …"+String(z.ss).slice(-6)+" (gid "+z.ws+")";
+}
+function leadyFmtTime(iso){
+  if(!iso) return "—";
+  var d = new Date(iso); if(isNaN(d)) return iso;
+  return d.toLocaleString("pl-PL",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
+}
+
+function renderAutomatyzacje(el){
+  setTopActions("");
+  var sub = leadyUI.sub;
+  var html = '<div class="tabsw"><button class="'+(sub==="leady"?"active":"")+'" onclick="leadyUI.sub=\'leady\';renderAll()">Leady</button></div>';
+  if(sub==="leady") html += leadyRenderLeady();
+  el.innerHTML = html;
+  if(!leadyUI.loaded && !leadyUI.loading){
+    leadyReload().then(function(){
+      // nazwy formularzy i zakładek dociągamy w tle — karty pokazują się od razu
+      var z = (leadyUI.cfg && leadyUI.cfg.zapy) || [];
+      var pages = {}; var sheets = {};
+      z.forEach(function(x){ pages[x.page]=1; sheets[x.ss]=1; });
+      Promise.all(Object.keys(pages).map(leadyLoadForms).concat(Object.keys(sheets).map(leadyLoadSheet)))
+        .then(function(){ if(currentTab==="automatyzacje") renderAll(); });
+    });
+  }
+}
+
+function leadyRenderLeady(){
+  if(leadyUI.err) return '<div class="card">⚠️ '+escapeHtml(leadyUI.err)+' <button class="btn small secondary" onclick="leadyUI.loaded=false;renderAll()">Spróbuj ponownie</button></div>';
+  if(!leadyUI.loaded) return '<div class="card" style="color:var(--muted-light)">Ładowanie automatyzacji…</div>';
+  var cfg = leadyUI.cfg;
+  if(!cfg) return '<div class="card"><h3>Leady z Facebooka</h3><p style="color:var(--muted-light)">Program jeszcze nie zapisał konfiguracji — uruchomi się po wgraniu funkcji <code>leady</code> na Firebase (komenda deploy). Wróć tu po deployu.</p></div>';
+  var st = leadyUI.status;
+  var live = cfg.tryb === "live";
+  var html = '';
+  if(leadyUI.msg) html += '<div class="card" style="margin-bottom:12px; padding:10px 14px; font-size:13px">'+escapeHtml(leadyUI.msg)+'</div>';
+
+  // --- Status ---
+  html += '<div class="card" style="margin-bottom:16px">'+
+    '<div class="row" style="justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px">'+
+      '<div><h3 style="margin-bottom:6px">Leady z Facebooka → arkusze + Slack</h3>'+
+      '<div style="font-size:13px; color:var(--muted-light)">Sprawdzanie co 2 minuty, bez Zapiera.</div></div>'+
+      '<div style="text-align:right"><span class="lz-badge '+(live?"lz-live":"lz-test")+'">'+(live?"● LIVE — zapisuje u klientów":"● TEST — tylko arkusz kontrolny")+'</span></div>'+
+    '</div>'+
+    '<div class="lz-stats">'+
+      '<div><div class="lz-k">Ostatnie sprawdzenie</div><div class="lz-v">'+(st?leadyFmtTime(st.koniec||st.start):"jeszcze nie było")+'</div></div>'+
+      '<div><div class="lz-k">Nowe leady w nim</div><div class="lz-v">'+(st?st.nowe:"—")+'</div></div>'+
+      '<div><div class="lz-k">Błędy</div><div class="lz-v" style="color:'+(st&&st.bledy&&st.bledy.length?"var(--danger)":"inherit")+'">'+(st&&st.bledy?st.bledy.length:"—")+'</div></div>'+
+      '<div><div class="lz-k">Aktywne Zapy</div><div class="lz-v">'+cfg.zapy.filter(function(z){return z.aktywny!==false;}).length+' / '+cfg.zapy.length+'</div></div>'+
+    '</div>';
+  if(st && st.bledy && st.bledy.length) html += '<div class="lz-errors">'+st.bledy.slice(0,6).map(function(b){ return '<div>⚠️ '+escapeHtml(b)+'</div>'; }).join('')+'</div>';
+  if(st && st.ostrzezenie) html += '<div class="lz-errors">ℹ️ Token Facebooka z zapasu: '+escapeHtml(st.ostrzezenie)+'</div>';
+  html += '<div class="row" style="gap:8px; flex-wrap:wrap; margin-top:12px">'+
+    '<button class="btn small" onclick="leadyCheckNow()" '+(leadyUI.busy?"disabled":"")+'>'+(leadyUI.busy?"Sprawdzam…":"↻ Sprawdź teraz")+'</button>'+
+    '<button class="btn small secondary" onclick="openLeadyZapModal()">＋ Nowy Zap</button>'+
+    (cfg.arkuszKontrolny ? '<a class="btn small secondary" target="_blank" href="https://docs.google.com/spreadsheets/d/'+cfg.arkuszKontrolny+'/edit">📋 Arkusz kontrolny</a>' : '')+
+    '<button class="btn small secondary" onclick="leadyToggleTryb()">'+(live?"Przełącz na TEST":"Przełącz na LIVE")+'</button>'+
+    '<button class="btn small secondary" onclick="leadyUI.loaded=false;leadyUI.forms={};leadyUI.sheets={};renderAll()">Odśwież</button>'+
+  '</div></div>';
+
+  // --- Zapy pogrupowane po kliencie ---
+  var groups = {};
+  cfg.zapy.forEach(function(z, i){ var k = z.klient||"Bez klienta"; (groups[k]=groups[k]||[]).push({z:z, i:i}); });
+  Object.keys(groups).sort().forEach(function(k){
+    var items = groups[k];
+    var on = items.filter(function(x){ return x.z.aktywny!==false; }).length;
+    html += '<div class="card" style="margin-bottom:14px"><h3>'+escapeHtml(k)+' <span style="text-transform:none; font-weight:500">· '+on+' z '+items.length+' włączonych</span></h3>';
+    items.forEach(function(x){ html += leadyRenderZapRow(x.z); });
+    html += '</div>';
+  });
+  return html;
+}
+
+function leadyRenderZapRow(z){
+  var on = z.aktywny!==false;
+  var open = !!leadyUI.open[z.id];
+  var h = '<div class="lz-zap'+(on?"":" lz-off")+'">'+
+    '<div class="lz-zap-head">'+
+      '<label class="lz-switch" title="'+(on?"Wyłącz":"Włącz")+'"><input type="checkbox" '+(on?"checked":"")+' onchange="leadyToggleZap(\''+z.id+'\', this.checked)"><span></span></label>'+
+      '<div class="lz-zap-main" onclick="leadyUI.open[\''+z.id+'\']=!leadyUI.open[\''+z.id+'\'];renderAll()">'+
+        '<div class="lz-zap-title">'+escapeHtml(z.t)+'</div>'+
+        '<div class="lz-zap-sub">📄 '+escapeHtml(leadyFormName(z))+' · 📊 '+escapeHtml(leadyTabName(z))+' · 💬 '+escapeHtml(leadyKanalName(z.ch))+'</div>'+
+      '</div>'+
+      '<div class="row" style="gap:6px">'+
+        '<button class="btn small secondary" onclick="openLeadyZapModal(\''+z.id+'\')">Edytuj</button>'+
+        '<button class="btn small secondary" title="Duplikuj — np. na nową kampanię" onclick="leadyDuplicate(\''+z.id+'\')">⧉</button>'+
+      '</div>'+
+    '</div>';
+  if(open){
+    var cols = Object.keys(z.kolumny||{}).sort();
+    h += '<div class="lz-zap-body"><div class="lz-grid2">'+
+      '<div><div class="lz-k">Kolumny w arkuszu</div><table class="lz-table">'+
+        cols.map(function(c){ return '<tr><td>'+c+'</td><td>'+(z.kolumny[c]?escapeHtml(z.kolumny[c]):'<span style="opacity:.5">(puste)</span>')+'</td></tr>'; }).join('')+
+      '</table></div>'+
+      '<div><div class="lz-k">Wiadomość na Slacku</div><pre class="lz-pre">'+escapeHtml(z.naglowek+"\nSkontaktuj się z nim jak najszybciej!\n"+(z.slack_pola||[]).map(function(p){ return "{"+p+"}"; }).join("\n"))+'</pre>'+
+      '<div class="lz-k" style="margin-top:8px">Strona: '+escapeHtml(leadyPageName(z.page))+'</div>'+
+      '<a style="font-size:12px" target="_blank" href="https://docs.google.com/spreadsheets/d/'+z.ss+'/edit#gid='+z.ws+'">Otwórz arkusz klienta ↗</a></div>'+
+    '</div></div>';
+  }
+  return h + '</div>';
+}
+
+function leadyToggleZap(id, val){
+  var z = leadyUI.cfg.zapy.filter(function(x){ return x.id===id; })[0]; if(!z) return;
+  z.aktywny = !!val;
+  leadySave({zapy: leadyUI.cfg.zapy}, (val?"Włączono":"Wyłączono")+" „"+z.t+"”");
+}
+function leadyDuplicate(id){
+  var z = leadyUI.cfg.zapy.filter(function(x){ return x.id===id; })[0]; if(!z) return;
+  var copy = JSON.parse(JSON.stringify(z));
+  copy.id = "z_"+Date.now().toString(36); copy.t = z.t+" (kopia)"; copy.aktywny = true; copy.form = "";
+  openLeadyZapModal(null, copy);
+}
+function leadyToggleTryb(){
+  var live = leadyUI.cfg.tryb === "live";
+  var msg = live ? "Przełączyć na TEST? Leady będą trafiać tylko do arkusza kontrolnego, bez Slacka."
+    : "Przełączyć na LIVE? Od następnego sprawdzenia leady trafią do arkuszy klientów i na Slacka.\n\nWyłącz wtedy Zapy w Zapierze, inaczej każdy lead zapisze się dwa razy.";
+  if(!confirm(msg)) return;
+  leadySave({tryb: live ? "test" : "live"}, live ? "Tryb TEST" : "Tryb LIVE");
+}
+function leadyCheckNow(){
+  if(!window.leadyTerazFn) return;
+  leadyUI.busy = true; leadyUI.msg = "Sprawdzam leady…"; renderAll();
+  window.leadyTerazFn().then(function(res){
+    var r = res.data||{};
+    leadyUI.msg = "Sprawdzono: "+(r.nowe||0)+" nowych leadów"+(r.bledy&&r.bledy.length?", błędy: "+r.bledy.length:"")+".";
+  }).catch(function(e){ leadyUI.msg = "⚠️ "+(e.message||e); })
+    .then(function(){ leadyUI.busy = false; leadyUI.loaded = false; renderAll(); });
+}
+
+/* ---------- Modal: nowy / edycja Zapa ---------- */
+var leadyEdit = null; // kopia robocza edytowanego Zapa
+function openLeadyZapModal(id, preset){
+  closeLeadyZapModal();
+  var cfg = leadyUI.cfg; if(!cfg) return;
+  var src = id ? cfg.zapy.filter(function(x){ return x.id===id; })[0] : null;
+  leadyEdit = src ? JSON.parse(JSON.stringify(src)) : preset ? preset : {
+    id:"z_"+Date.now().toString(36), t:"", klient:"", page:"", form:"", ss:"", ws:"0", ch:"",
+    naglowek:"Pozyskaliśmy Nowy Kontakt! @channel",
+    kolumny:{A:"created_time",B:"full_name",C:"phone_number",D:"email",E:"",F:"",G:""},
+    slack_pola:["full_name","phone_number","email","created_time"], aktywny:true
+  };
+  leadyEdit._isNew = !src;
+  document.body.insertAdjacentHTML("beforeend", '<div class="modal-overlay" id="leadyZapModal" data-close="closeLeadyZapModal"><div class="modal-box card lz-wide" id="leadyZapBox"></div></div>');
+  leadyRenderModal();
+  leadyLoadPages().then(function(){
+    leadyRenderModal();
+    if(leadyEdit.page) leadyLoadForms(leadyEdit.page).then(function(){
+      leadyRenderModal();
+      if(leadyEdit.form) leadyLoadQuestions(leadyEdit.page, leadyEdit.form).then(leadyRenderModal);
+    });
+    if(leadyEdit.ss) leadyLoadSheet(leadyEdit.ss).then(function(){ leadyRenderModal(); leadyLoadHeaders(); });
+  });
+}
+function closeLeadyZapModal(){
+  var m = document.getElementById("leadyZapModal"); if(m) m.remove();
+  leadyEdit = null;
+}
+function leadyLoadHeaders(){
+  var e = leadyEdit; if(!e || !e.ss) return;
+  var s = leadyUI.sheets[e.ss]; if(!s) return;
+  var t = s.tabs.filter(function(x){ return x.gid===String(e.ws); })[0]; if(!t) return;
+  leadyHeaderRow(e.ss, t.title).then(function(h){ if(leadyEdit===e){ e._headers = h; leadyRenderModal(); } });
+}
+function leadyField(name, val){ if(leadyEdit) leadyEdit[name] = val; }
+function leadyParseSheetUrl(v){
+  var m = String(v).match(/\/d\/([a-zA-Z0-9_-]{20,})/); var id = m ? m[1] : (/^[a-zA-Z0-9_-]{20,}$/.test(v.trim()) ? v.trim() : "");
+  var g = String(v).match(/gid=(\d+)/);
+  if(!id) return;
+  leadyEdit.ss = id; if(g) leadyEdit.ws = g[1];
+  leadyEdit._headers = null;
+  leadyLoadSheet(id).then(function(s){
+    if(s && !s.tabs.some(function(t){ return t.gid===String(leadyEdit.ws); })) leadyEdit.ws = s.tabs[0].gid;
+    leadyRenderModal(); leadyLoadHeaders();
+  });
+}
+function leadyPickPage(v){
+  leadyEdit.page = v; leadyEdit.form = ""; leadyRenderModal();
+  leadyLoadForms(v).then(leadyRenderModal);
+}
+function leadyPickForm(v){
+  leadyEdit.form = v;
+  var f = (leadyUI.forms[leadyEdit.page]||[]).filter(function(x){ return x.id===v; })[0];
+  if(f && (!leadyEdit.t || leadyEdit.t.indexOf("(kopia)")>=0)) leadyEdit.t = f.name;
+  leadyRenderModal();
+  leadyLoadQuestions(leadyEdit.page, v).then(leadyRenderModal);
+}
+function leadyPickTab(v){ leadyEdit.ws = v; leadyEdit._headers = null; leadyRenderModal(); leadyLoadHeaders(); }
+function leadySetCol(c, v){ leadyEdit.kolumny[c] = v; }
+function leadyAddCol(){
+  var cols = Object.keys(leadyEdit.kolumny).sort();
+  var next = String.fromCharCode((cols.length ? cols[cols.length-1].charCodeAt(0) : 64) + 1);
+  if(next > "Z") return; leadyEdit.kolumny[next] = ""; leadyRenderModal();
+}
+function leadyRemoveLastCol(){
+  var cols = Object.keys(leadyEdit.kolumny).sort(); if(cols.length<=1) return;
+  delete leadyEdit.kolumny[cols[cols.length-1]]; leadyRenderModal();
+}
+function leadyToggleSlackPoleIdx(i, on){
+  var k = on ? leadyEdit._fields[i].key : leadyEdit.slack_pola[i];
+  leadyToggleSlackPole(k, on);
+}
+function leadyToggleSlackPole(k, on){
+  var p = leadyEdit.slack_pola.filter(function(x){ return x!==k; });
+  if(on) p.push(k);
+  leadyEdit.slack_pola = p; leadyRenderModal();
+}
+function leadyMoveSlackPoleIdx(i, dir){ leadyMoveSlackPole(leadyEdit.slack_pola[i], dir); }
+function leadyMoveSlackPole(k, dir){
+  var p = leadyEdit.slack_pola, i = p.indexOf(k), j = i+dir;
+  if(i<0 || j<0 || j>=p.length) return; p[i]=p[j]; p[j]=k; leadyRenderModal();
+}
+function leadyAvailableFields(){
+  var q = leadyUI.formQ[leadyEdit.form] || [];
+  var keys = {}; var out = [];
+  q.forEach(function(x){ if(!keys[x.key]){ keys[x.key]=1; out.push({key:x.key, label:x.label}); } });
+  LEADY_POLA_STALE.forEach(function(x){ if(!keys[x.key]){ keys[x.key]=1; out.push(x); } });
+  // pola używane już w konfiguracji, których nie ma w pytaniach (np. formularz niedostępny) — zostają widoczne
+  Object.keys(leadyEdit.kolumny).forEach(function(c){ var k = leadyEdit.kolumny[c]; if(k && !keys[k]){ keys[k]=1; out.push({key:k, label:k}); } });
+  leadyEdit.slack_pola.forEach(function(k){ if(k && !keys[k]){ keys[k]=1; out.push({key:k, label:k}); } });
+  return out;
+}
+function leadyRenderModal(){
+  var box = document.getElementById("leadyZapBox"); if(!box || !leadyEdit) return;
+  var e = leadyEdit, cfg = leadyUI.cfg;
+  var scrollTop = box.scrollTop;
+  var pages = leadyUI.pages || {};
+  var pageIds = Object.keys(pages).length ? Object.keys(pages) : Object.keys(LEADY_STRONY_DOMYSLNE);
+  if(e.page && pageIds.indexOf(e.page)<0) pageIds.push(e.page);
+  var forms = leadyUI.forms[e.page] || [];
+  var sheet = leadyUI.sheets[e.ss];
+  var fields = leadyAvailableFields(); e._fields = fields;
+  var kanaly = Object.assign({}, LEADY_KANALY_DOMYSLNE, cfg.kanaly||{});
+  var klienci = {}; cfg.zapy.forEach(function(z){ if(z.klient) klienci[z.klient]=1; });
+  var opt = function(v, label, sel){ return '<option value="'+escapeHtml(v)+'"'+(sel?" selected":"")+'>'+escapeHtml(label)+'</option>'; };
+
+  var h = '<h3 style="margin-bottom:14px">'+(e._isNew?"Nowy Zap":"Edytuj Zap")+'</h3>';
+  if(!window.__fbToken) h += '<div class="lz-errors" style="margin-bottom:10px">Brak połączenia z Facebookiem — połącz w zakładce Facebook, żeby wybierać strony i formularze z listy.</div>';
+  if(!window.__gcalToken) h += '<div class="lz-errors" style="margin-bottom:10px">Brak połączenia z Google — nazwy zakładek i nagłówki kolumn się nie wczytają.</div>';
+  h += '<div class="lz-grid2">'+
+    '<div class="field"><label>Nazwa</label><input value="'+escapeHtml(e.t)+'" oninput="leadyField(\'t\', this.value)" placeholder="np. H-H 12/2026"></div>'+
+    '<div class="field"><label>Klient</label><input list="leadyKlienci" value="'+escapeHtml(e.klient)+'" oninput="leadyField(\'klient\', this.value)" placeholder="JUMP / ESTILO / Spin-Up"><datalist id="leadyKlienci">'+Object.keys(klienci).map(function(k){ return '<option value="'+escapeHtml(k)+'">'; }).join('')+'</datalist></div>'+
+  '</div>';
+  h += '<div class="lz-step">1. Skąd leady (Facebook)</div><div class="lz-grid2">'+
+    '<div class="field"><label>Strona</label><select onchange="leadyPickPage(this.value)">'+opt("", "— wybierz stronę —", !e.page)+
+      pageIds.map(function(id){ return opt(id, leadyPageName(id), id===e.page); }).join('')+'</select></div>'+
+    '<div class="field"><label>Formularz</label><select onchange="leadyPickForm(this.value)" '+(e.page?"":"disabled")+'>'+opt("", forms.length||!e.page?"— wybierz formularz —":"Ładowanie…", !e.form)+
+      forms.slice().sort(function(a,b){ return (b.created_time||"").localeCompare(a.created_time||""); }).map(function(f){ return opt(f.id, f.name+(f.status!=="ACTIVE"?" ("+f.status.toLowerCase()+")":""), f.id===e.form); }).join('')+
+      (e.form && !forms.some(function(f){ return f.id===e.form; }) ? opt(e.form, "Formularz "+e.form, true) : '')+
+    '</select></div></div>';
+  h += '<div class="lz-step">2. Dokąd (arkusz Google)</div><div class="lz-grid2">'+
+    '<div class="field"><label>Link do arkusza</label><input value="'+(e.ss?"https://docs.google.com/spreadsheets/d/"+e.ss+"/edit#gid="+e.ws:"")+'" onchange="leadyParseSheetUrl(this.value)" placeholder="wklej link do arkusza klienta"></div>'+
+    '<div class="field"><label>Zakładka'+(sheet?" w „"+escapeHtml(sheet.title)+"”":"")+'</label><select onchange="leadyPickTab(this.value)" '+(sheet?"":"disabled")+'>'+
+      (sheet ? sheet.tabs.map(function(t){ return opt(t.gid, t.title, t.gid===String(e.ws)); }).join('') : opt(e.ws, e.ss?"gid "+e.ws:"— najpierw wklej link —", true))+
+    '</select></div></div>';
+  var cols = Object.keys(e.kolumny).sort();
+  h += '<div class="lz-k" style="margin:4px 0 6px">Kolumny — co wpisać w każdą kolumnę nowego wiersza'+(e._headers&&e._headers.length?" (obok: nagłówek z arkusza)":"")+'</div><table class="lz-table lz-map">';
+  cols.forEach(function(c, i){
+    var hdr = e._headers && e._headers[i] ? e._headers[i] : "";
+    h += '<tr><td style="width:28px"><b>'+c+'</b></td><td style="width:32%; color:var(--muted-light); font-size:12px">'+escapeHtml(hdr)+'</td><td><select onchange="leadySetCol(\''+c+'\', this.value)">'+
+      opt("", "(zostaw puste)", !e.kolumny[c])+fields.map(function(f){ return opt(f.key, f.label, f.key===e.kolumny[c]); }).join('')+'</select></td></tr>';
+  });
+  h += '</table><div class="row" style="gap:6px; margin:6px 0 4px"><button class="btn small secondary" onclick="leadyAddCol()">＋ kolumna</button><button class="btn small secondary" onclick="leadyRemoveLastCol()">− ostatnia</button></div>';
+  h += '<div class="lz-step">3. Powiadomienie (Slack)</div><div class="lz-grid2">'+
+    '<div class="field"><label>Kanał</label><select onchange="leadyField(\'ch\', this.value)">'+opt("", "— bez Slacka —", !e.ch)+
+      Object.keys(kanaly).map(function(id){ return opt(id, kanaly[id], id===e.ch); }).join('')+
+      (e.ch && !kanaly[e.ch] ? opt(e.ch, e.ch, true) : '')+'</select></div>'+
+    '<div class="field"><label>Pierwsza linia wiadomości</label><input value="'+escapeHtml(e.naglowek)+'" oninput="leadyField(\'naglowek\', this.value)"></div>'+
+  '</div>';
+  h += '<div class="lz-k" style="margin-bottom:6px">Pola w wiadomości (kolejność od góry)</div><div class="lz-slackpola">';
+  e.slack_pola.forEach(function(k, i){
+    var f = fields.filter(function(x){ return x.key===k; })[0];
+    h += '<div class="lz-pole on"><label><input type="checkbox" checked onchange="leadyToggleSlackPoleIdx('+i+', false)"> '+escapeHtml(f?f.label:k)+'</label>'+
+      '<span><button class="lz-mini" onclick="leadyMoveSlackPoleIdx('+i+',-1)">↑</button><button class="lz-mini" onclick="leadyMoveSlackPoleIdx('+i+',1)">↓</button></span></div>';
+  });
+  fields.forEach(function(f, i){
+    if(e.slack_pola.indexOf(f.key)>=0) return;
+    h += '<div class="lz-pole"><label><input type="checkbox" onchange="leadyToggleSlackPoleIdx('+i+', true)"> '+escapeHtml(f.label)+'</label></div>';
+  });
+  h += '</div>';
+  h += '<div class="row" style="justify-content:space-between; gap:8px; margin-top:16px; flex-wrap:wrap">'+
+    '<div>'+(!e._isNew ? '<button class="btn small danger" onclick="leadyDeleteZap()">Usuń Zapa</button>' : '')+'</div>'+
+    '<div class="row" style="gap:8px"><button class="btn small secondary" onclick="closeLeadyZapModal()">Anuluj</button>'+
+    '<button class="btn small" onclick="leadySaveZap()">Zapisz</button></div></div>';
+  box.innerHTML = h;
+  box.scrollTop = scrollTop;
+}
+function leadySaveZap(){
+  var e = leadyEdit; if(!e) return;
+  var problems = [];
+  if(!e.t.trim()) problems.push("nazwa");
+  if(!e.page) problems.push("strona");
+  if(!e.form) problems.push("formularz");
+  if(!e.ss) problems.push("arkusz");
+  if(!Object.keys(e.kolumny).some(function(c){ return e.kolumny[c]; })) problems.push("co najmniej jedna kolumna");
+  if(problems.length){ alert("Uzupełnij: "+problems.join(", ")); return; }
+  var clean = {}; Object.keys(e).forEach(function(k){ if(k.charAt(0)!=="_") clean[k]=e[k]; });
+  clean.t = clean.t.trim(); clean.klient = (clean.klient||"").trim() || "Bez klienta";
+  var zapy = leadyUI.cfg.zapy.filter(function(z){ return z.id!==e.id; });
+  var idx = leadyUI.cfg.zapy.map(function(z){ return z.id; }).indexOf(e.id);
+  if(idx<0) zapy.push(clean); else zapy.splice(idx, 0, clean);
+  leadyEdit = null;
+  var m = document.getElementById("leadyZapModal"); if(m) m.remove();
+  leadySave({zapy: zapy}, "Zapisano „"+clean.t+"”");
+}
+function leadyDeleteZap(){
+  var e = leadyEdit; if(!e) return;
+  if(!confirm("Usunąć Zapa „"+e.t+"”? Leady z tego formularza przestaną trafiać do arkusza i na Slacka.\n(Jeśli chcesz tylko wstrzymać — użyj przełącznika na liście.)")) return;
+  var zapy = leadyUI.cfg.zapy.filter(function(z){ return z.id!==e.id; });
+  leadyEdit = null;
+  var m = document.getElementById("leadyZapModal"); if(m) m.remove();
+  leadySave({zapy: zapy}, "Usunięto „"+e.t+"”");
+}
+if(typeof currentTab!=="undefined" && currentTab==="automatyzacje") renderAll();
+</script>
+<style>
+  .lz-badge{display:inline-block; padding:4px 10px; border-radius:999px; font-size:12px; font-weight:700; border:1px solid var(--border)}
+  .lz-live{color:#7fd88f; border-color:rgba(127,216,143,.5)}
+  .lz-test{color:var(--accent); border-color:var(--accent)}
+  .lz-stats{display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-top:14px}
+  .lz-k{font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; font-weight:700}
+  .lz-v{font-size:18px; font-weight:700; color:#fff; margin-top:2px}
+  .lz-errors{margin-top:10px; font-size:12.5px; color:var(--muted-light); background:rgba(255,255,255,.03); border:1px solid var(--border); border-radius:8px; padding:8px 10px; display:flex; flex-direction:column; gap:4px}
+  .lz-zap{border-top:1px solid var(--border); padding:10px 0}
+  .lz-zap:first-of-type{border-top:none}
+  .lz-zap.lz-off .lz-zap-title, .lz-zap.lz-off .lz-zap-sub{opacity:.45}
+  .lz-zap-head{display:flex; align-items:center; gap:12px}
+  .lz-zap-main{flex:1; min-width:0; cursor:pointer}
+  .lz-zap-title{font-weight:600; color:#fff; font-size:14px}
+  .lz-zap-sub{font-size:12px; color:var(--muted-light); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .lz-zap-body{margin:10px 0 4px 52px}
+  .lz-grid2{display:grid; grid-template-columns:1fr 1fr; gap:14px}
+  .lz-table{width:100%; border-collapse:collapse; font-size:12.5px; margin-top:6px}
+  .lz-table td{border-bottom:1px solid var(--border); padding:5px 6px; vertical-align:middle; word-break:break-word}
+  .lz-map select{width:100%}
+  .lz-pre{white-space:pre-wrap; font-size:12px; background:rgba(255,255,255,.03); border:1px solid var(--border); border-radius:8px; padding:8px 10px; margin:6px 0 0; color:var(--muted-light)}
+  .lz-switch{position:relative; width:40px; height:22px; flex:0 0 40px}
+  .lz-switch input{opacity:0; width:0; height:0}
+  .lz-switch span{position:absolute; inset:0; border-radius:22px; background:var(--border); cursor:pointer; transition:.15s}
+  .lz-switch span:before{content:""; position:absolute; width:16px; height:16px; left:3px; top:3px; border-radius:50%; background:#fff; transition:.15s}
+  .lz-switch input:checked + span{background:var(--accent)}
+  .lz-switch input:checked + span:before{transform:translateX(18px)}
+  .modal-box.lz-wide{width:780px}
+  .lz-step{margin:14px 0 8px; font-size:12px; font-weight:700; color:var(--accent); text-transform:uppercase; letter-spacing:.05em}
+  .lz-slackpola{display:flex; flex-direction:column; gap:4px; max-height:220px; overflow-y:auto; border:1px solid var(--border); border-radius:8px; padding:8px}
+  .lz-pole{display:flex; justify-content:space-between; align-items:center; font-size:12.5px; color:var(--muted-light)}
+  .lz-pole.on{color:#fff}
+  .lz-mini{background:transparent; border:1px solid var(--border); color:var(--muted-light); border-radius:6px; padding:0 6px; margin-left:4px; cursor:pointer}
+  @media (max-width:700px){ .lz-stats{grid-template-columns:repeat(2,1fr)} .lz-grid2{grid-template-columns:1fr} .lz-zap-body{margin-left:0} .lz-zap-sub{white-space:normal} }
+</style>
+
 
 <script>
 /* ================= FACEBOOK / INSTAGRAM LOGIN (Faza 4) ================= */
@@ -17697,6 +18163,11 @@ window.cancelFbScheduleFn = httpsCallable(functionsInstance, "cancelFbSchedule")
 // 2026-08-17 — Wymiana krótkożyjącego tokenu z FB.login (~1-2h) na długożyjący (~60 dni),
 // żeby ręczne "Połącz z Facebookiem" nie było potrzebne przy każdym wejściu do apki.
 window.exchangeFbLongLivedTokenFn = httpsCallable(functionsInstance, "exchangeFbLongLivedToken");
+// 2026-11-30 — Automatyzacje → Leady (zamiennik Zapiera, Cloud Function leadySync / leadyTeraz).
+window.leadyGetConfig = function(){ return getDoc(doc(db, "leady_konfiguracja", "glowna")).then(function(s){ return s.exists() ? s.data() : null; }); };
+window.leadySetConfig = function(patch){ return setDoc(doc(db, "leady_konfiguracja", "glowna"), patch, {merge:true}); };
+window.leadyGetStatus = function(){ return getDoc(doc(db, "leady_stan", "ostatni_przebieg")).then(function(s){ return s.exists() ? s.data() : null; }); };
+window.leadyTerazFn = httpsCallable(functionsInstance, "leadyTeraz", {timeout: 300000});
 
 var gate = document.getElementById("authGate");
 var gateTitle = document.getElementById("gateTitle");
