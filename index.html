@@ -17812,7 +17812,8 @@ function leadyRenderModal(){
   var cols = Object.keys(e.kolumny).sort();
   h += '<div class="lz-k" style="margin:4px 0 6px">Kolumny — co wpisać w każdą kolumnę nowego wiersza'+(e._headers&&e._headers.length?" (obok: nagłówek z arkusza)":"")+'</div><table class="lz-table lz-map">';
   cols.forEach(function(c, i){
-    var hdr = e._headers && e._headers[i] ? e._headers[i] : "";
+    var hi = c.charCodeAt(0)-65;
+    var hdr = e._headers && e._headers[hi] ? e._headers[hi] : "";
     h += '<tr><td style="width:28px"><b>'+c+'</b></td><td style="width:32%; color:var(--muted-light); font-size:12px">'+escapeHtml(hdr)+'</td><td><select onchange="leadySetCol(\''+c+'\', this.value)">'+
       opt("", "(zostaw puste)", !e.kolumny[c])+fields.map(function(f){ return opt(f.key, f.label, f.key===e.kolumny[c]); }).join('')+'</select></td></tr>';
   });
