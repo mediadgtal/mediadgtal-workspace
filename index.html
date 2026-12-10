@@ -17534,7 +17534,7 @@ function leadySave(patch, note){
   Object.keys(patch).forEach(function(k){ leadyUI.cfg[k] = patch[k]; });
   leadyUI.msg = "Zapisywanie…"; renderAll();
   return window.leadySetConfig(patch).then(function(){
-    leadyUI.msg = (note||"Zapisano")+" ✓ — działa od następnego sprawdzenia (max 2 min).";
+    leadyUI.msg = (note||"Zapisano")+" ✓ — działa od następnego sprawdzenia (max 5 min).";
   }).catch(function(e){
     leadyUI.msg = "⚠️ Nie udało się zapisać: "+(e.message||e);
   }).then(function(){ if(currentTab==="automatyzacje") renderAll(); });
@@ -17595,7 +17595,7 @@ function leadyRenderLeady(){
   html += '<div class="card" style="margin-bottom:16px">'+
     '<div class="row" style="justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px">'+
       '<div><h3 style="margin-bottom:6px">Leady z Facebooka → arkusze + Slack</h3>'+
-      '<div style="font-size:13px; color:var(--muted-light)">Sprawdzanie co 2 minuty, bez Zapiera.</div></div>'+
+      '<div style="font-size:13px; color:var(--muted-light)">Sprawdzanie co 5 minut, bez Zapiera.</div></div>'+
       '<div style="text-align:right"><span class="lz-badge '+(live?"lz-live":"lz-test")+'">'+(live?"● LIVE — zapisuje u klientów":"● TEST — tylko arkusz kontrolny")+'</span></div>'+
     '</div>'+
     '<div class="lz-stats">'+
@@ -17640,6 +17640,7 @@ function leadyRenderZapRow(z){
       '<div class="row" style="gap:6px">'+
         '<button class="btn small secondary" onclick="openLeadyZapModal(\''+z.id+'\')">Edytuj</button>'+
         '<button class="btn small secondary" title="Duplikuj — np. na nową kampanię" onclick="leadyDuplicate(\''+z.id+'\')">⧉</button>'+
+        '<button class="btn small secondary" title="Usuń ten Zap" style="color:var(--danger)" onclick="leadyDeleteZap(\''+z.id+'\')">🗑</button>'+
       '</div>'+
     '</div>';
   if(open){
@@ -17660,6 +17661,14 @@ function leadyToggleZap(id, val){
   var z = leadyUI.cfg.zapy.filter(function(x){ return x.id===id; })[0]; if(!z) return;
   z.aktywny = !!val;
   leadySave({zapy: leadyUI.cfg.zapy}, (val?"Włączono":"Wyłączono")+" „"+z.t+"”");
+}
+function leadyDeleteZap(id){
+  var z = leadyUI.cfg.zapy.filter(function(x){ return x.id===id; })[0]; if(!z) return;
+  if(!confirm("Usunąć Zap „"+z.t+"” ("+(z.klient||"bez klienta")+")?\n\nLeady z tego formularza przestaną trafiać do arkusza i na Slacka. Wiersze, które już są w arkuszu klienta, zostają.")) return;
+  var kosz = (leadyUI.cfg.zapy_usuniete||[]).concat([Object.assign({}, z, {usunieto: new Date().toISOString()})]).slice(-50);
+  var reszta = leadyUI.cfg.zapy.filter(function(x){ return x.id!==id; });
+  delete leadyUI.open[id];
+  leadySave({zapy: reszta, zapy_usuniete: kosz}, "Usunięto „"+z.t+"”");
 }
 function leadyDuplicate(id){
   var z = leadyUI.cfg.zapy.filter(function(x){ return x.id===id; })[0]; if(!z) return;
