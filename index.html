@@ -17617,8 +17617,10 @@ function leadyRenderLeady(){
   // --- Zapy pogrupowane po kliencie ---
   var groups = {};
   cfg.zapy.forEach(function(z, i){ var k = z.klient||"Bez klienta"; (groups[k]=groups[k]||[]).push({z:z, i:i}); });
-  Object.keys(groups).sort().forEach(function(k){
-    var items = groups[k];
+  // Włączone na górze: najpierw klienci z włączonymi Zapami, w każdej karcie włączone przed wyłączonymi.
+  var ileOn = function(k){ return groups[k].filter(function(x){ return x.z.aktywny!==false; }).length; };
+  Object.keys(groups).sort(function(a, b){ return (ileOn(b)>0) - (ileOn(a)>0) || a.localeCompare(b, "pl"); }).forEach(function(k){
+    var items = groups[k].slice().sort(function(a, b){ return ((b.z.aktywny!==false) - (a.z.aktywny!==false)) || (a.i - b.i); });
     var on = items.filter(function(x){ return x.z.aktywny!==false; }).length;
     html += '<div class="card" style="margin-bottom:14px"><h3>'+escapeHtml(k)+' <span style="text-transform:none; font-weight:500">· '+on+' z '+items.length+' włączonych</span></h3>';
     items.forEach(function(x){ html += leadyRenderZapRow(x.z); });
