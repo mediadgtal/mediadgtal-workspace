@@ -3834,7 +3834,7 @@ function loadWeather(forceRetry){
               return {date: date, tmax: j.daily.temperature_2m_max[i], tmin: j.daily.temperature_2m_min[i], code: j.daily.weather_code[i]};
             })
           };
-          localStorage.setItem(WEATHER_CACHE_KEY, JSON.stringify(data));
+          try{ localStorage.setItem(WEATHER_CACHE_KEY, JSON.stringify(data)); }catch(e){}
           renderWeatherFromData(data);
         });
     }).catch(function(){
@@ -4184,7 +4184,9 @@ function syncContentCalendarFromPost(p){
   var linked = state.contentCalendar.filter(function(c){ return c.sourcePostId===p.id; })[0];
   var qualifies = !p.deletedAt && p.date && (p.stage==="zaplanowany" || p.stage==="opublikowany");
   if(!qualifies){
-    if(linked && !linked.deletedAt) linked.deletedAt = todayStr();
+    // 2026-12-22 — wpis planu powiązany ze szkicem/pomysłem nie znika przy zwykłym zapisaniu tego szkicu
+    var roboczy = p.stage==="szkic" || p.stage==="pomysl";
+    if(linked && !linked.deletedAt && (p.deletedAt || (!p.date && !roboczy))) linked.deletedAt = todayStr();
     return;
   }
   if(linked){
@@ -4410,6 +4412,15 @@ function publishStatusLine(entry){
   return '<div style="font-size:12px; color:'+color+'; margin-top:2px">'+text+'</div>';
 }
 function postIsToday(p){ return !p.date || p.date<=todayStr(); }
+// 2026-12-22 — "scheduled" zostaje true także PO publikacji (patrz autoPublishPastPosts), więc po terminie
+// aplikacja dalej proponowała „Anuluj”, a edycja/usunięcie wysyłały kasowanie już opublikowanego posta.
+function postTerminMinal(p){
+  if(!p.date) return false;
+  return p.time ? new Date(p.date+"T"+p.time) <= new Date() : p.date<todayStr();
+}
+function fbCzekaNaPublikacje(p){ var f = p.fbPublishStatus; return !!(f && f.ok && f.scheduled && p.stage!=="opublikowany" && !postTerminMinal(p)); }
+// Zaplanowany IG przed godziną publikacji — także w dniu publikacji (inaczej „Publikuj teraz” grozi dublem).
+function igCzekaNaPublikacje(p){ return !!(p.igScheduleRequested && !(p.igPublishStatus && p.igPublishStatus.ok) && !postTerminMinal(p) && (p.time || !postIsToday(p))); }
 // Etykieta "Zaplanowano"/"Opublikowano" na zielono, TRWALE widoczna dopóki stan faktycznie
 // na to wskazuje — nie znika, nie jest zastępowana przez przycisk (Damian klikał "Zaplanuj"
 // po kilka razy 2026-08-03 bo przycisk zostawał aktywny nawet po sukcesie i nie było pewności
@@ -4438,8 +4449,8 @@ function renderPublishSection(p){
     html += publishStatusLine(p.fbPublishStatus);
     if(p.fbPublishStatus.attemptedAt) html += '<div style="font-size:11px; color:var(--muted)">'+new Date(p.fbPublishStatus.attemptedAt).toLocaleString('pl-PL')+'</div>';
   }
-  var fbScheduledPending = !!(p.fbPublishStatus && p.fbPublishStatus.ok && p.fbPublishStatus.scheduled);
-  var fbAlreadyLive = !!(p.fbPublishStatus && p.fbPublishStatus.ok && !p.fbPublishStatus.scheduled);
+  var fbScheduledPending = fbCzekaNaPublikacje(p);
+  var fbAlreadyLive = !!(p.fbPublishStatus && p.fbPublishStatus.ok && !fbScheduledPending);
   if(fbAlreadyLive){
     html += publishPermanentBadge('Opublikowano (Facebook)');
   } else {
@@ -4458,12 +4469,13 @@ function renderPublishSection(p){
     if(p.igPublishStatus.attemptedAt) html += '<div style="font-size:11px; color:var(--muted)">'+new Date(p.igPublishStatus.attemptedAt).toLocaleString('pl-PL')+'</div>';
   }
   var igAlreadyLive = !!(p.igPublishStatus && p.igPublishStatus.ok);
-  var igSchedPending = !isToday && p.igScheduleRequested && !p.igPublishStatus;
+  var igSchedPending = igCzekaNaPublikacje(p);
   if(igAlreadyLive){
     html += publishPermanentBadge('Opublikowano (Instagram)');
   } else {
     var igLabel;
     if(busyIg) igLabel = 'Wysyłanie…';
+    else if(igSchedPending) igLabel = '✕ Anuluj zaplanowaną publikację (Instagram)';
     else if(isToday) igLabel = '📷 Publikuj teraz (Instagram)';
     else igLabel = p.igScheduleRequested ? '✕ Anuluj zaplanowaną publikację (Instagram)' : '📅 Zaplanuj teraz (Instagram)';
     if(igSchedPending) html += publishPermanentBadge('Zaplanowano (Instagram)');
@@ -4483,7 +4495,8 @@ function triggerPublishPost(id, target){
   var p = state.posts.filter(function(x){return x.id===id;})[0];
   if(!p) return;
   var isToday = postIsToday(p);
-  if(target==="fb" && p.fbPublishStatus && p.fbPublishStatus.ok && p.fbPublishStatus.scheduled){
+  if(target==="fb" && p.fbPublishStatus && p.fbPublishStatus.ok && !fbCzekaNaPublikacje(p)) return; // już opublikowany
+  if(target==="fb" && fbCzekaNaPublikacje(p)){
     // Facebook jest planowany natywnie przez Metę w momencie kliknięcia "Zaplanuj teraz" —
     // cofnięcie realnie usuwa ten zaplanowany post z serwerów Mety (cancelFbSchedule).
     if(!confirm("Anulować zaplanowaną publikację tego posta na Facebooku? Tej operacji nie da się cofnąć (post zostanie usunięty z harmonogramu Mety).")) return;
@@ -4507,7 +4520,7 @@ function triggerPublishPost(id, target){
     });
     return;
   }
-  if(target==="ig" && !isToday){
+  if(target==="ig" && (!isToday || igCzekaNaPublikacje(p))){
     // Instagram nie ma natywnego planowania w Graph API — dla przyszłej daty nie publikujemy
     // teraz, tylko tworzymy jednorazowe zadanie Cloud Tasks zaplanowane dokładnie na moment
     // publikacji (funkcje scheduleIgPublish/cancelIgSchedule). Zero cyklicznego sprawdzania
@@ -4592,9 +4605,13 @@ function triggerPublishPost(id, target){
     var msg = (err && err.message) ? err.message : String(err);
     var entry = {ok:false, error:msg, attemptedAt:new Date().toISOString()};
     var live = state.posts.filter(function(x){return x.id===id;})[0] || p;
+    // 2026-12-22 — zerwane połączenie nie znaczy, że się nie udało: jeśli serwer zdążył zapisać sukces, nie nadpisuj go
+    // błędem (wracał przycisk „Publikuj teraz” → druga publikacja).
+    var zSerwera = target==="fb" ? live.fbPublishStatus : live.igPublishStatus;
+    if(zSerwera && zSerwera.ok){ renderAll(); renderPostPreviewModal(); return; }
     if(target==="fb") live.fbPublishStatus = entry; else live.igPublishStatus = entry;
     save();
-    alert("Publikacja nie powiodła się: "+msg);
+    alert("Publikacja nie powiodła się: "+msg+"\n\nZanim spróbujesz ponownie, sprawdź na profilu, czy post się jednak nie pojawił.");
     renderAll();
     renderPostPreviewModal();
   });
@@ -5144,21 +5161,21 @@ function savePostModal(){
     p = state.posts.filter(function(x){return x.id===ctx.id;})[0];
     if(p){
       prevStage = p.stage;
-      var igScheduleStale = p.igScheduleRequested && !p.igPublishStatus && (
-        p.date!==date || p.time!==time || p.captionIg!==captionIg ||
-        JSON.stringify(p.images)!==JSON.stringify(images) || p.isCarousel!==isCarousel ||
-        p.video!==video || (p.cover||"")!==cover || p.platform!==platform
+      var igScheduleStale = p.igScheduleRequested && !(p.igPublishStatus && p.igPublishStatus.ok) && (
+        (p.date||null)!==date || (p.time||null)!==time || (p.captionIg||"")!==captionIg || p.brand!==brand ||
+        JSON.stringify(p.images||[])!==JSON.stringify(images) || !!p.isCarousel!==isCarousel ||
+        (p.video||null)!==video || (p.cover||"")!==cover || p.platform!==platform
       );
-      var fbScheduleStale = p.fbPublishStatus && p.fbPublishStatus.ok && p.fbPublishStatus.scheduled && (
-        p.date!==date || p.time!==time || p.captionFb!==captionFb ||
-        JSON.stringify(p.images)!==JSON.stringify(images) || p.isCarousel!==isCarousel ||
-        p.fbImage!==fbImage || p.video!==video || (p.cover||"")!==cover || p.platform!==platform
+      var fbScheduleStale = fbCzekaNaPublikacje(p) && (
+        (p.date||null)!==date || (p.time||null)!==time || (p.captionFb||"")!==captionFb || p.brand!==brand ||
+        JSON.stringify(p.images||[])!==JSON.stringify(images) || !!p.isCarousel!==isCarousel ||
+        (p.fbImage||"")!==fbImage || (p.video||null)!==video || (p.cover||"")!==cover || p.platform!==platform
       );
       p.title=title; p.brand=brand; p.platform=platform; p.stage=stage; p.date=date; p.time=time; p.captionFb=captionFb; p.firstCommentFb=firstCommentFb; p.captionIg=captionIg; p.images=images; p.isCarousel=isCarousel; p.fbImage=fbImage; p.video=video; p.cover=cover;
       if(igScheduleStale){
         // Zmiana danych posta unieważnia wcześniejszą zgodę na automatyczną publikację —
         // zaplanowane zadanie Cloud Tasks dotyczyłoby już nieaktualnej treści/daty.
-        window.cancelIgScheduleFn({postId:p.id}).catch(function(err){ console.error("cancelIgSchedule po edycji nie powiodło się:", err); });
+        window.cancelIgScheduleFn({postId:p.id}).catch(function(err){ console.error("cancelIgSchedule po edycji nie powiodło się:", err); alert("UWAGA: nie udało się anulować zaplanowanej publikacji na Instagramie — stara wersja posta może się opublikować. Sprawdź harmonogram w Meta Business Suite."); });
         p.igScheduleRequested = false;
         p.igTaskName = null;
         alert('Zmieniłeś dane tego posta, więc anulowałem wcześniej zaplanowaną automatyczną publikację na Instagramie. Kliknij "Zaplanuj teraz (Instagram)" ponownie, jeśli ma się nadal opublikować automatycznie.');
@@ -5166,7 +5183,7 @@ function savePostModal(){
       if(fbScheduleStale){
         // Post już jest zaplanowany po stronie Mety ze starą treścią — trzeba go anulować,
         // inaczej opublikuje się z nieaktualnymi danymi.
-        window.cancelFbScheduleFn({postId:p.id}).catch(function(err){ console.error("cancelFbSchedule po edycji nie powiodło się:", err); });
+        window.cancelFbScheduleFn({postId:p.id}).catch(function(err){ console.error("cancelFbSchedule po edycji nie powiodło się:", err); alert("UWAGA: nie udało się anulować zaplanowanej publikacji na Facebooku — stara wersja posta może się opublikować. Sprawdź harmonogram w Meta Business Suite."); });
         p.fbPublishStatus = null;
         alert('Zmieniłeś dane tego posta, więc anulowałem wcześniej zaplanowaną publikację na Facebooku. Kliknij "Zaplanuj teraz (Facebook)" ponownie, jeśli ma się nadal opublikować w tym terminie.');
       }
@@ -5189,13 +5206,13 @@ function deletePostModal(){
   if(!confirm('Usunąć post "'+ctx.title+'"? Trafi do Kosza na 30 dni.')) return;
   var p = state.posts.filter(function(x){return x.id===ctx.id;})[0];
   if(p){
-    if(p.igScheduleRequested && !p.igPublishStatus){
-      window.cancelIgScheduleFn({postId:p.id}).catch(function(err){ console.error("cancelIgSchedule przy usuwaniu nie powiodło się:", err); });
+    if(p.igScheduleRequested && !(p.igPublishStatus && p.igPublishStatus.ok)){
+      window.cancelIgScheduleFn({postId:p.id}).catch(function(err){ console.error("cancelIgSchedule przy usuwaniu nie powiodło się:", err); alert("UWAGA: nie udało się anulować zaplanowanej publikacji na Instagramie — stara wersja posta może się opublikować. Sprawdź harmonogram w Meta Business Suite."); });
       p.igScheduleRequested = false;
       p.igTaskName = null;
     }
-    if(p.fbPublishStatus && p.fbPublishStatus.ok && p.fbPublishStatus.scheduled){
-      window.cancelFbScheduleFn({postId:p.id}).catch(function(err){ console.error("cancelFbSchedule przy usuwaniu nie powiodło się:", err); });
+    if(fbCzekaNaPublikacje(p)){
+      window.cancelFbScheduleFn({postId:p.id}).catch(function(err){ console.error("cancelFbSchedule przy usuwaniu nie powiodło się:", err); alert("UWAGA: nie udało się anulować zaplanowanej publikacji na Facebooku — stara wersja posta może się opublikować. Sprawdź harmonogram w Meta Business Suite."); });
       p.fbPublishStatus = null;
     }
     p.deletedAt = todayStr(); syncContentCalendarFromPost(p);
@@ -5215,6 +5232,7 @@ function readSzkicFieldsInto(p){
   p.cta = document.getElementById("szkCta").value.trim();
   p.images = document.getElementById("szkImages").value.split("\n").map(function(s){return normalizeImageUrl(s);}).filter(Boolean);
   p.video = normalizeVideoUrl(document.getElementById("szkVideo").value.trim()) || null;
+  p.isCarousel = p.platform==="fbig" && p.images.length>1; // jak w oknie posta — bez tego szła tylko pierwsza grafika
 }
 function saveSzkicBox(){
   var p = state.posts.filter(function(x){return x.id===szkicActiveId;})[0];
@@ -5292,7 +5310,12 @@ function daysLeftInTrash(deletedAt){
 }
 function restorePost(id){
   var p = state.posts.filter(function(x){return x.id===id;})[0];
-  if(p) p.deletedAt = null;
+  if(p){
+    p.deletedAt = null;
+    var wpis = state.contentCalendar.filter(function(c){ return c.sourcePostId===p.id; })[0];
+    if(wpis) wpis.deletedAt = null; // usunięty razem z postem
+    syncContentCalendarFromPost(p);
+  }
   save(); renderAll();
 }
 function purgePostNow(id){
@@ -6543,7 +6566,9 @@ function saveMeasurement(platform){
   var date = document.getElementById("measureDate").value;
   var val = parseInt(document.getElementById("measureVal").value, 10);
   if(!date || isNaN(val)) return;
-  acc.stats.push({date:date, followers:val});
+  if(!acc) return;
+  // jeden pomiar na dzień, zawsze po kolei — ostatni element jest traktowany jako stan bieżący
+  acc.stats = (acc.stats||[]).filter(function(x){ return x.date!==date; }).concat([{date:date, followers:val}]).sort(function(a,b){ return a.date<b.date?-1:1; });
   save(); renderAll();
 }
 
@@ -7515,6 +7540,7 @@ function autoRolloverWeeklyTasks(){
   });
   if(changed) save();
 }
+var zadOstatniTydzien = null, zadOstatniMiesiac = null;
 function renderZadania(el){
   autoRolloverMonthlyTasks();
   autoRolloverWeeklyTasks();
@@ -7556,6 +7582,13 @@ function renderZadania(el){
     '</select></div>';
 
   var weekDefault = currentWeekDates();
+  // 2026-12-22 — karta otwarta przez poniedziałek/1. dzień miesiąca: niewykonane zadania przechodzą na nowy okres,
+  // a widok zostawał na starym i wyglądało, jakby zniknęły. Kto oglądał bieżący okres, ogląda dalej bieżący.
+  if(zadOstatniTydzien && zadOstatniTydzien!==weekDefault[0] && zadTydzienAnchor===zadOstatniTydzien) zadTydzienAnchor = weekDefault[0];
+  zadOstatniTydzien = weekDefault[0];
+  var biezacyMies = todayStr().slice(0,7);
+  if(zadOstatniMiesiac && zadOstatniMiesiac!==biezacyMies && zadMiesiacVal===zadOstatniMiesiac) zadMiesiacVal = biezacyMies;
+  zadOstatniMiesiac = biezacyMies;
   if(!zadTydzienAnchor) zadTydzienAnchor = weekDefault[0];
   var weekDates = zadWeekDates(zadTydzienAnchor);
   var tydzienOd = weekDates[0], tydzienDo = weekDates[6];
@@ -8202,7 +8235,7 @@ function openEventModal(opts){
     '<div class="modal-box card">'+
     '<h3>'+(isEdit?"Edytuj wydarzenie":"Nowe wydarzenie")+'</h3>'+
     '<div class="field"><label>Tytuł</label><input type="text" id="evmTitle" value="'+escapeHtml(opts.title||"")+'"></div>'+
-    '<div class="field"><label>'+dateLabel+'</label><input type="date" id="evmDate" value="'+(opts.date||todayStr())+'"></div>'+
+    '<div class="field"><label>'+dateLabel+'</label><input type="date" id="evmDate" value="'+((isEdit && opts.rawStartDate) || opts.date || todayStr())+'"></div>'+
     '<div class="field"><label>Godzina rozpoczęcia (opcjonalnie)</label><input type="time" id="evmTime" value="'+(opts.time||"")+'"></div>'+
     '<div class="field"><label>Data zakończenia (opcjonalnie — dla wydarzeń trwających kilka dni)</label><input type="date" id="evmEndDate" value="'+prefillEndDate+'"></div>'+
     '<div class="field"><label>Godzina zakończenia (opcjonalnie)</label><input type="time" id="evmEndTime" value="'+(opts.endTime||"")+'"></div>'+
@@ -8229,6 +8262,11 @@ function saveEventModal(){
   var recurEl = document.getElementById("evmRecur");
   var isRecur = !ctx.existing && recurEl && recurEl.checked;
 
+  // 2026-12-22 — z tokenem, ale jeszcze bez listy kalendarzy, wydarzenie zapisywało się tylko lokalnie i znikało z widoku
+  if((ctx.source==="gcal" || !ctx.existing) && (ctx.source==="gcal" || window.__gcalToken) && !(gcalCalendars && window.__gcalToken)){
+    if(window.__gcalToken) ensureGCalCalendars(); else if(window.silentRefreshGcalToken) window.silentRefreshGcalToken();
+    alert("Trwa łączenie z Google — spróbuj zapisać za chwilę."); return;
+  }
   var useGcal = ctx.source==="gcal" || (!ctx.existing && gcalCalendars && window.__gcalToken);
   if(useGcal){
     var cal = gcalCalendars.filter(function(c){return c.name===calName;})[0] || gcalCalendars[0];
@@ -8237,6 +8275,10 @@ function saveEventModal(){
     if(time){
       var endDateFinal = endDateIn && endDateIn>=date ? endDateIn : date;
       var endTimeFinal = endTimeIn || (function(){ var p=time.split(":"); var h=(parseInt(p[0],10)+1)%24; return String(h).padStart(2,"0")+":"+p[1]; })();
+      if(endDateFinal===date && endTimeFinal<=time){
+        if(endTimeIn){ alert("Godzina zakończenia jest wcześniejsza niż rozpoczęcia. Popraw ją albo ustaw późniejszą datę zakończenia."); return; }
+        var nast = new Date(date+"T00:00:00"); nast.setDate(nast.getDate()+1); endDateFinal = isoLocal(nast); // np. 23:30 → 00:30 następnego dnia
+      }
       body.start = {dateTime:date+"T"+time+":00", timeZone:"Europe/Warsaw"};
       body.end = {dateTime:endDateFinal+"T"+endTimeFinal+":00", timeZone:"Europe/Warsaw"};
     } else {
@@ -8260,7 +8302,7 @@ function saveEventModal(){
       return r.json();
     }).then(function(){
       closeEventModal();
-      delete gcalEventsCache[gcalMonthKey()];
+      gcalEventsCache = {}; gcalDashboardCache = null; // wydarzenie mogło trafić do innego miesiąca / na Pulpit
       fetchGCalEventsForVisibleMonth();
     }).catch(function(){
       alert("Nie udało się zapisać wydarzenia w Google Calendar — spróbuj połączyć ponownie.");
@@ -8290,7 +8332,7 @@ function deleteEventModal(){
       if(r.status===401){ window.__gcalToken=null; gcalCalendars=null; throw new Error("401"); }
       if(!r.ok && r.status!==410 && r.status!==204) throw new Error("delete failed");
       closeEventModal();
-      delete gcalEventsCache[gcalMonthKey()];
+      gcalEventsCache = {}; gcalDashboardCache = null; // wydarzenie mogło trafić do innego miesiąca / na Pulpit
       fetchGCalEventsForVisibleMonth();
     }).catch(function(){
       alert("Nie udało się usunąć wydarzenia.");
@@ -8318,6 +8360,8 @@ function parseEventCommand(text){
     var day = parseInt(dateMatch[1],10), month = parseInt(dateMatch[2],10);
     var year = new Date().getFullYear();
     res.date = year+"-"+String(month).padStart(2,"0")+"-"+String(day).padStart(2,"0");
+    // „10.01” wpisane w grudniu to styczeń następnego roku, nie mijającego
+    if(new Date(todayStr()+"T00:00:00") - new Date(res.date+"T00:00:00") > 60*86400000) res.date = (year+1)+res.date.slice(4);
   }
   var timeMatch = t.match(/godz\.?\s*(\d{1,2}):(\d{2})/i);
   if(timeMatch){ res.time = String(timeMatch[1]).padStart(2,"0")+":"+timeMatch[2]; }
@@ -8364,7 +8408,7 @@ function insertGCalEvent(parsed){
     if(!r.ok) throw new Error("insert failed");
     return r.json();
   }).then(function(){
-    delete gcalEventsCache[gcalMonthKey()];
+    gcalEventsCache = {}; gcalDashboardCache = null; // wydarzenie mogło trafić do innego miesiąca / na Pulpit
     fetchGCalEventsForVisibleMonth();
   }).catch(function(){
     alert("Nie udało się dodać wydarzenia do Google Calendar — spróbuj połączyć ponownie (przycisk w Kalendarzu).");
@@ -8378,6 +8422,8 @@ function submitNlp(){
   if(!parsed.date){ alert("Nie udało się rozpoznać daty w komendzie."); return; }
   if(gcalCalendars && window.__gcalToken){
     insertGCalEvent(parsed);
+  } else if(window.__gcalToken){
+    ensureGCalCalendars(); alert("Trwa łączenie z Google — spróbuj dodać za chwilę."); return;
   } else {
     state.events.push({id:uid("ev"), title:parsed.title, date:parsed.date, time:parsed.time, location:parsed.location, calendar:parsed.calendar});
     save();
@@ -8397,6 +8443,8 @@ function promptAddEvent(){
   var parsed = {title:title, date:date, time:time||null, location:null, calendar:calendarName};
   if(gcalCalendars && window.__gcalToken){
     insertGCalEvent(parsed);
+  } else if(window.__gcalToken){
+    ensureGCalCalendars(); alert("Trwa łączenie z Google — spróbuj dodać za chwilę."); return;
   } else {
     state.events.push({id:uid("ev"), title:title, date:date, time:time||null, location:null, calendar:"Osobiste"});
     save();
@@ -9018,7 +9066,13 @@ function coShiftWeekend(dateStr){
   return isoLocal(d);
 }
 function coAddDays(dateStr, n){ var d=new Date(dateStr+"T00:00:00"); d.setDate(d.getDate()+n); return isoLocal(d); }
-function coAddMonths(dateStr, n){ var d=new Date(dateStr+"T00:00:00"); d.setMonth(d.getMonth()+n); return isoLocal(d); }
+// 2026-12-22 — 31.01 + 1 miesiąc dawało 3 marca (luty znikał z płatności, zadań i kalendarza): przytnij do ostatniego dnia miesiąca.
+function coAddMonths(dateStr, n){
+  var d = new Date(dateStr+"T00:00:00"), dzien = d.getDate();
+  d.setDate(1); d.setMonth(d.getMonth()+n);
+  d.setDate(Math.min(dzien, new Date(d.getFullYear(), d.getMonth()+1, 0).getDate()));
+  return isoLocal(d);
+}
 function coLastBizDay(y, m){
   var d = new Date(y, m+1, 0);
   while(d.getDay()===0 || d.getDay()===6) d.setDate(d.getDate()-1);
@@ -9118,9 +9172,14 @@ function clientOpsGenerateSeriesOccurrences(series){
   var dates = [], cur = series.startDate;
   while(cur<=horizon && dates.length<104){
     dates.push(cur);
-    cur = series.freq==="weekly" ? coAddDays(cur,7) : series.freq==="biweekly" ? coAddDays(cur,14) : coAddMonths(cur,1);
+    cur = series.freq==="weekly" ? coAddDays(cur,7) : series.freq==="biweekly" ? coAddDays(cur,14) : coAddMonths(series.startDate, dates.length);
   }
   return dates;
+}
+function clientOpsSeriaPoId(id){
+  var out = null;
+  state.clientOps.clients.forEach(function(c){ (c.coRecurringSeries||[]).forEach(function(s){ if(s.id===id) out = s; }); });
+  return out;
 }
 function clientOpsSyncRecurringSeriesTasks(clientId){
   var c = state.clientOps.clients.filter(function(x){ return x.id===clientId; })[0];
@@ -9128,12 +9187,14 @@ function clientOpsSyncRecurringSeriesTasks(clientId){
   var today = todayStr(), added = 0;
   c.coRecurringSeries.forEach(function(series){
     if(!series.active) return;
-    var existing = {};
-    state.clientOps.tasks.filter(function(t){ return t.seriesId===series.id; }).forEach(function(t){ existing[t.date]=true; });
+    var existing = {}, ids = {};
+    state.clientOps.tasks.filter(function(t){ return t.seriesId===series.id; }).forEach(function(t){ existing[t.date]=true; ids[t.id]=true; });
     (series.excludedDates||[]).forEach(function(d){ existing[d]=true; });
     clientOpsGenerateSeriesOccurrences(series).forEach(function(date){
-      if(date<today || existing[date]) return;
-      state.clientOps.tasks.push({id:uid("cot"), clientId:clientId, seriesId:series.id, type:series.type,
+      // 2026-12-22 — stałe id (seria+data): dwa urządzenia dopisujące ten sam termin tworzą jeden rekord, nie dwa
+      var id = "cot_"+series.id+"_"+date;
+      if(date<today || existing[date] || ids[id]) return;
+      state.clientOps.tasks.push({id:id, clientId:clientId, seriesId:series.id, type:series.type,
         title:series.title, opis:series.opis, date:date, time:null, done:false, doneAt:null, result:"", auto:false, createdAt:today});
       existing[date]=true; added++;
     });
@@ -9141,6 +9202,7 @@ function clientOpsSyncRecurringSeriesTasks(clientId){
   return added;
 }
 function clientOpsExtendAllRecurringSeries(){
+  if(!window.__daneZSerwera) return false; // przed odczytem z chmury lista zadań jest niepełna — powstałyby duble
   var changed = false;
   state.clientOps.clients.forEach(function(c){ if(clientOpsSyncRecurringSeriesTasks(c.id)>0) changed=true; });
   if(changed) save();
@@ -9152,9 +9214,12 @@ function regenerateClientOpsAutoTasks(clientId, opts){
   if(!c) return 0;
   var today = todayStr();
   var isNew = !!opts.isNew;
+  // 2026-12-22 — po przedłużeniu umowy start jest w przyszłości; zadania sprzed nowego startu (ostatni raport,
+  // rozliczenie gwarancji starej umowy) były kasowane, a nowe powstawały dopiero od nowego startu.
+  var odKiedy = (c.startKampanii && c.startKampanii>today) ? c.startKampanii : today;
   if(!isNew){
     state.clientOps.tasks = state.clientOps.tasks.filter(function(t){
-      return !(t.clientId===clientId && t.auto && !t.done && t.date && t.date>=today && CLIENT_OPS_REACTIVE_TASK_TYPES.indexOf(t.type)===-1);
+      return !(t.clientId===clientId && t.auto && !t.done && t.date && t.date>=odKiedy && CLIENT_OPS_REACTIVE_TASK_TYPES.indexOf(t.type)===-1);
     });
   }
   var candidates = clientOpsGenerateTaskCandidates(c);
@@ -9227,6 +9292,7 @@ function undoClientOps(){
   if(!a) return;
   if(a.type==="addClient"){
     state.clientOps.clients = state.clientOps.clients.filter(function(x){ return x.id!==a.id; });
+    state.clientOps.tasks = state.clientOps.tasks.filter(function(t){ return t.clientId!==a.id; }); // inaczej zostawały jako „(usunięty klient)”
   } else if(a.type==="deleteClient"){
     state.clientOps.clients.splice(a.index, 0, a.client);
     state.clientOps.tasks = state.clientOps.tasks.concat(a.tasks||[]);
@@ -9251,6 +9317,8 @@ function undoClientOps(){
     var t = state.clientOps.tasks.filter(function(x){ return x.id===a.id; })[0];
     if(t){
       Object.assign(t, a.prev);
+      var seriaU = t.seriesId && clientOpsSeriaPoId(t.seriesId);
+      if(seriaU && seriaU.excludedDates) seriaU.excludedDates = seriaU.excludedDates.filter(function(d){ return d!==t.date; });
       if(a.excludedKey){
         var c = state.clientOps.clients.filter(function(x){ return x.id===t.clientId; })[0];
         if(c && c.coExcludedAutoKeys){
@@ -9539,6 +9607,7 @@ function clientOpsSyncKlienciBilling(c){
   var norm = c.nazwa.trim().toLowerCase();
   var match = rows.filter(function(r){ return (r.nazwa||"").trim().toLowerCase()===norm; })[0];
   if(!match){
+    if(c.status==="zakonczony") return; // edycja zakończonego klienta nie dopisuje go do bieżącego miesiąca
     match = mkClient(c.nazwa, c.miasto||"", "", (c.czyBylyKlient?"Kontynuacja":"Nowy"), c.stawkaMc||0, c.budzetReklamowyMc||0, 0, c.okresDni||0, "", c.startKampanii||"", computeKoniecDate(c)||"", "", "", c.notatki||"");
     rows.push(match);
   } else {
@@ -9548,7 +9617,7 @@ function clientOpsSyncKlienciBilling(c){
     match.startKampanii = c.startKampanii || match.startKampanii;
     match.okresDni = c.okresDni || match.okresDni;
     match.koniecKampanii = computeKoniecDate(c) || match.koniecKampanii;
-    match.statusKlienta = c.status==="zakonczony" ? "Zakończony" : (c.czyBylyKlient ? "Kontynuacja" : "Nowy");
+    match.statusKlienta = c.status==="zakonczony" ? "Zakończony" : ((c.czyBylyKlient || match.statusKlienta==="Kontynuacja") ? "Kontynuacja" : "Nowy");
   }
   registerClientMapPin(c.nazwa, c.miasto, null, "clientops");
 }
@@ -9798,6 +9867,12 @@ function saveClientOpsTaskModal(clientId, taskId){
           if(!c.coExcludedAutoKeys) c.coExcludedAutoKeys = [];
           if(c.coExcludedAutoKeys.indexOf(excludedKey)===-1) c.coExcludedAutoKeys.push(excludedKey);
         }
+      }
+      // 2026-12-22 — przeniesiony termin serii: stara data musi być wykluczona, inaczej zadanie odrastało na starym miejscu
+      var seriaT = t.seriesId && t.date!==date && clientOpsSeriaPoId(t.seriesId);
+      if(seriaT){
+        if(!seriaT.excludedDates) seriaT.excludedDates = [];
+        if(seriaT.excludedDates.indexOf(t.date)===-1) seriaT.excludedDates.push(t.date);
       }
       t.type = type; t.title = title; t.opis = opis; t.date = date; t.time = time;
       if(t.auto) t.auto = false;
@@ -10695,8 +10770,7 @@ function renderClientOpsCalMonth(){
 }
 function clientOpsCalShiftMonth(delta){
   var anchor = clientOpsCalAnchor || todayStr();
-  var d = new Date(anchor+"T00:00:00"); d.setMonth(d.getMonth()+delta);
-  clientOpsCalAnchor = isoLocal(d);
+  clientOpsCalAnchor = coAddMonths(anchor, delta);
   renderAll();
 }
 
@@ -13573,6 +13647,7 @@ function cityLookupAttempted(rawName){
   return !!(state.geoCache && (norm in state.geoCache));
 }
 var geocodeQueueRunning = false;
+var geocodeBledy = {}; // miasto -> czas ostatniego błędu sieci; bez tego offline mapa pytała i przerysowywała się w kółko
 function ensureCitiesGeocoded(names){
   var pending = [];
   var seen = {};
@@ -13580,7 +13655,7 @@ function ensureCitiesGeocoded(names){
     var norm = normalizeCityName(n);
     if(!n || seen[norm]) return;
     seen[norm] = true;
-    if(!resolveCityCoords(n) && !cityLookupAttempted(n)) pending.push(n);
+    if(!resolveCityCoords(n) && !cityLookupAttempted(n) && Date.now()-(geocodeBledy[norm]||0)>600000) pending.push(n);
   });
   if(!pending.length || geocodeQueueRunning) return;
   geocodeQueueRunning = true;
@@ -13601,7 +13676,7 @@ function ensureCitiesGeocoded(names){
           state.geoCache[norm] = "404";
         }
       })
-      .catch(function(){ /* transient failure (timeout/network) — leave uncached so it's retried next time */ })
+      .catch(function(){ geocodeBledy[normalizeCityName(name)] = Date.now(); /* błąd sieci — ponów najwcześniej za 10 minut */ })
       .then(function(){ clearTimeout(timeoutId); setTimeout(next, 1100); });
   }
   next();
@@ -14409,12 +14484,16 @@ function saveClientRowModal(){
     var r = rows.filter(function(x){ return x.id===ctx.rowId; })[0];
     if(r){
       pushKlienciUndo({type:"editRow", ym:ctx.ym, rowId:r.id, prev: Object.assign({}, r)});
+      var bylaOplacona = r.faktura==="Opłacona";
       CLIENT_FIELDS.forEach(function(f){ r[f.key] = vals[f.key]; });
+      // 2026-12-22 — po przejściu na edycję w oknie nic nie wołało tego łącznika (faktura opłacona → płatność w Obsłudze Klientów)
+      if(vals.faktura==="Opłacona" && !bylaOplacona) syncClientOpsPaymentFromInvoice(r, ctx.ym);
     }
   } else {
     var row = mkClient(vals.nazwa, vals.lokalizacja, vals.faktura, vals.statusKlienta, vals.wynagrodzenie, vals.budzetRekl, vals.iloscWsp, vals.okresDni, vals.etapWsp, vals.startKampanii, vals.koniecKampanii, "", "", vals.notatki);
     rows.push(row);
     pushKlienciUndo({type:"add", ym:ctx.ym, rowId:row.id});
+    if(vals.faktura==="Opłacona") syncClientOpsPaymentFromInvoice(row, ctx.ym);
   }
   registerClientMapPin(vals.nazwa, vals.lokalizacja, null, "app");
   closeClientRowModal();
@@ -14629,6 +14708,8 @@ function advanceClientToNextMonth(ym, rowId){
   var r = rows.filter(function(x){ return x.id===rowId; })[0];
   if(!r) return;
   var nextYm = nextMonthKey(ym);
+  if((state.clientsMonthly[nextYm]||[]).some(function(x){ return normalizeName(x.nazwa)===normalizeName(r.nazwa); }) &&
+     !confirm('"'+r.nazwa+'" jest już w miesiącu '+nextYm+'. Dodać drugi wpis?')) return;
   // "Ilość Wsp." = liczba miesięcy współpracy — jeden okres rozliczeniowy (Okres w dniach / 30) to tyle miesięcy doliczamy.
   var monthsForPeriod = Math.max(1, Math.round((+r.okresDni||30)/30));
   var newIloscWsp = (+r.iloscWsp||0) + monthsForPeriod;
@@ -14642,6 +14723,7 @@ function advanceClientToNextMonth(ym, rowId){
   state.clientsMonthly[nextYm].push(newRow);
   pushKlienciUndo({type:"add", ym:nextYm, rowId:newRow.id});
   klienciTab = nextYm;
+  klienciYear = +nextYm.slice(0,4); // grudzień → styczeń: nagłówek i TOTAL zostawały na starym roku
   save(); renderAll();
 }
 function deleteClientRow(ym, rowId){
@@ -17398,7 +17480,7 @@ function renderStatystyki(el){
 
   if(showAll || statCats["Cele"]){
     var ig1 = state.igAccounts[0];
-    html += '<div class="card"><h3>Cele</h3>'+goalBar("Instagram "+ig1.handle, ig1.stats[ig1.stats.length-1].followers, ig1.goal)+goalBar("tool4arts — klienci",0,100)+'</div>';
+    html += '<div class="card"><h3>Cele</h3>'+goalBar("Instagram "+ig1.handle, ig1.stats[ig1.stats.length-1].followers, ig1.goal)+goalBar("tool4arts — klienci",crmT4AClientContacts().length,100)+'</div>';
   }
   if(showAll || statCats["Zadania"]){
     var periodTasksCreated = state.tasks.filter(function(t){ return matchesPeriod(t.createdAt); });
@@ -17418,18 +17500,19 @@ function renderStatystyki(el){
     html += '</div>';
   }
   if(showAll || statCats["Finanse"]){
-    var finRows = statPeriod==="miesiac"
-      ? state.finance.filter(function(f){return f.month===periodKey;})
-      : state.finance.filter(function(f){return f.month && f.month.slice(0,4)===periodKey;});
+    // 2026-12-22 — dane z zakładki Finanse (financeEntries); stara tablica state.finance nie jest już uzupełniana
+    var finMies = statPeriod==="miesiac" ? [periodKey] : HABIT_MONTH_ABBR.map(function(_, i){ return periodKey+"-"+String(i+1).padStart(2,"0"); });
+    var finCel = ((state.finance||[]).filter(function(f){ return f.month && f.month<=finMies[finMies.length-1] && f.target; }).slice(-1)[0]||{}).target || 20000;
+    var finRows = finMies.map(function(m){ return Object.assign({target:finCel}, ceoMonthFinanceData(m)); });
     var fin = finRows.reduce(function(acc,f){
       acc.revenue += f.revenue; acc.bizCost += f.bizCost; acc.personalCost += f.personalCost; acc.target = f.target;
       return acc;
     }, {revenue:0,bizCost:0,personalCost:0,target:20000});
     var income = fin.revenue - fin.bizCost - fin.personalCost;
     html += '<div class="card"><h3>Finanse</h3><table>'+
-      '<tr><td>Przychody</td><td style="text-align:right">'+fin.revenue+' zł</td></tr>'+
-      '<tr><td>Koszty (biznes + osobiste)</td><td style="text-align:right">'+(fin.bizCost+fin.personalCost)+' zł</td></tr>'+
-      '<tr><td>Dochód</td><td style="text-align:right">'+income+' zł</td></tr>'+
+      '<tr><td>Przychody</td><td style="text-align:right">'+fmtPln(fin.revenue)+'</td></tr>'+
+      '<tr><td>Koszty (biznes + osobiste)</td><td style="text-align:right">'+fmtPln(fin.bizCost+fin.personalCost)+'</td></tr>'+
+      '<tr><td>Dochód</td><td style="text-align:right">'+fmtPln(income)+'</td></tr>'+
       '<tr><td>Cel finansowy'+(statPeriod==="rok"?" (ost. miesiąc)":"")+'</td><td style="text-align:right">'+fin.target.toLocaleString("pl-PL")+' zł</td></tr>'+
       '</table></div>';
   }
@@ -17580,6 +17663,15 @@ function leadySave(patch, note){
     leadyUI.msg = "⚠️ Nie udało się zapisać: "+(e.message||e);
   }).then(function(){ if(currentTab==="automatyzacje") renderAll(); });
 }
+// 2026-12-22 — zmiana listy Zapów zawsze na świeżo pobranej liście: karta otwarta od rana zapisywała swoją starą
+// kopię i kasowała Zapy dodane w międzyczasie na innym urządzeniu.
+function leadyZmienZapy(zmien, note){
+  leadyUI.msg = "Zapisywanie…"; renderAll();
+  return window.leadyGetConfig().then(function(cfg){
+    if(cfg){ leadyUI.cfg = cfg; if(!cfg.zapy) cfg.zapy = []; cfg.zapy.forEach(function(z){ if(!z.id) z.id = "z_"+z.form; }); }
+    return leadySave(zmien(leadyUI.cfg), note);
+  }).catch(function(e){ leadyUI.msg = "⚠️ Nie udało się zapisać: "+(e.message||e); if(currentTab==="automatyzacje") renderAll(); });
+}
 function leadyKanalName(id){
   var k = (leadyUI.cfg && leadyUI.cfg.kanaly) || LEADY_KANALY_DOMYSLNE;
   return k[id] || LEADY_KANALY_DOMYSLNE[id] || id;
@@ -17614,7 +17706,10 @@ function renderAutomatyzacje(el){
   el.innerHTML = html;
   if(sub==="czat" && window.czatPoRenderze) czatPoRenderze();
   if(sub==="czat") return;
-  if(!leadyUI.loaded && !leadyUI.loading){
+  // po błędzie ponawiaj najwyżej co 5 s (wcześniej: błąd → render → natychmiast kolejna próba, w nieskończoność)
+  if(!leadyUI.loaded && !leadyUI.loading && Date.now()-(leadyUI.proba||0)>=5000){
+    leadyUI.proba = Date.now();
+    setTimeout(function(){ if(!leadyUI.loaded && currentTab==="automatyzacje") renderAll(); }, 5100);
     leadyReload().then(function(){
       // nazwy formularzy i zakładek dociągamy w tle — karty pokazują się od razu
       var z = (leadyUI.cfg && leadyUI.cfg.zapy) || [];
@@ -17706,16 +17801,20 @@ function leadyRenderZapRow(z){
 
 function leadyToggleZap(id, val){
   var z = leadyUI.cfg.zapy.filter(function(x){ return x.id===id; })[0]; if(!z) return;
-  z.aktywny = !!val;
-  leadySave({zapy: leadyUI.cfg.zapy}, (val?"Włączono":"Wyłączono")+" „"+z.t+"”");
+  leadyZmienZapy(function(cfg){
+    cfg.zapy.forEach(function(x){ if(x.id===id) x.aktywny = !!val; });
+    return {zapy: cfg.zapy};
+  }, (val?"Włączono":"Wyłączono")+" „"+z.t+"”");
 }
 function leadyDeleteZapZListy(id){
   var z = leadyUI.cfg.zapy.filter(function(x){ return x.id===id; })[0]; if(!z) return;
   if(!confirm("Usunąć Zap „"+z.t+"” ("+(z.klient||"bez klienta")+")?\n\nLeady z tego formularza przestaną trafiać do arkusza i na Slacka. Wiersze, które już są w arkuszu klienta, zostają.")) return;
-  var kosz = (leadyUI.cfg.zapy_usuniete||[]).concat([Object.assign({}, z, {usunieto: new Date().toISOString()})]).slice(-50);
-  var reszta = leadyUI.cfg.zapy.filter(function(x){ return x.id!==id; });
   delete leadyUI.open[id];
-  leadySave({zapy: reszta, zapy_usuniete: kosz}, "Usunięto „"+z.t+"”");
+  leadyZmienZapy(function(cfg){
+    var usuwany = cfg.zapy.filter(function(x){ return x.id===id; })[0] || z;
+    return {zapy: cfg.zapy.filter(function(x){ return x.id!==id; }),
+      zapy_usuniete: (cfg.zapy_usuniete||[]).concat([Object.assign({}, usuwany, {usunieto: new Date().toISOString()})]).slice(-50)};
+  }, "Usunięto „"+z.t+"”");
 }
 function leadyDuplicate(id){
   var z = leadyUI.cfg.zapy.filter(function(x){ return x.id===id; })[0]; if(!z) return;
@@ -17909,20 +18008,21 @@ function leadySaveZap(){
   if(problems.length){ alert("Uzupełnij: "+problems.join(", ")); return; }
   var clean = {}; Object.keys(e).forEach(function(k){ if(k.charAt(0)!=="_") clean[k]=e[k]; });
   clean.t = clean.t.trim(); clean.klient = (clean.klient||"").trim() || "Bez klienta";
-  var zapy = leadyUI.cfg.zapy.filter(function(z){ return z.id!==e.id; });
-  var idx = leadyUI.cfg.zapy.map(function(z){ return z.id; }).indexOf(e.id);
-  if(idx<0) zapy.push(clean); else zapy.splice(idx, 0, clean);
   leadyEdit = null;
   var m = document.getElementById("leadyZapModal"); if(m) m.remove();
-  leadySave({zapy: zapy}, "Zapisano „"+clean.t+"”");
+  leadyZmienZapy(function(cfg){
+    var idx = cfg.zapy.map(function(z){ return z.id; }).indexOf(e.id);
+    var zapy = cfg.zapy.filter(function(z){ return z.id!==e.id; });
+    if(idx<0) zapy.push(clean); else zapy.splice(idx, 0, clean);
+    return {zapy: zapy};
+  }, "Zapisano „"+clean.t+"”");
 }
 function leadyDeleteZap(){
   var e = leadyEdit; if(!e) return;
-  if(!confirm("Usunąć Zapa „"+e.t+"”? Leady z tego formularza przestaną trafiać do arkusza i na Slacka.\n(Jeśli chcesz tylko wstrzymać — użyj przełącznika na liście.)")) return;
-  var zapy = leadyUI.cfg.zapy.filter(function(z){ return z.id!==e.id; });
+  if(!leadyUI.cfg.zapy.some(function(x){ return x.id===e.id; })) return;
   leadyEdit = null;
   var m = document.getElementById("leadyZapModal"); if(m) m.remove();
-  leadySave({zapy: zapy}, "Usunięto „"+e.t+"”");
+  leadyDeleteZapZListy(e.id); // to samo potwierdzenie i kosz co na liście
 }
 if(typeof currentTab!=="undefined" && currentTab==="automatyzacje") renderAll();
 </script>
