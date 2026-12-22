@@ -9272,6 +9272,7 @@ function clientOpsSyncRecurringSeriesTasks(clientId){
         var stara = isoLocal(stary); stary.setMonth(stary.getMonth()+1);
         if(stara===nowa) return;
         if((series.excludedDates||[]).indexOf(stara)!==-1) existing[nowa] = true; // usunięty przez Damiana — nie wracaj z nim
+        if(state.clientOps.tasks.some(function(x){ return x.seriesId===series.id && x.done && x.date===stara; })) existing[nowa] = true; // już wykonane
         if(nowa<today || existing[nowa]) return;
         var t = state.clientOps.tasks.filter(function(x){ return x.seriesId===series.id && !x.done && x.date===stara && x.id.indexOf("cot_"+series.id+"_")!==0; })[0];
         if(t){ t.date = nowa; delete existing[stara]; existing[nowa] = true; added++; }
@@ -9305,8 +9306,11 @@ function regenerateClientOpsAutoTasks(clientId, opts){
   // rozliczenie gwarancji starej umowy) były kasowane, a nowe powstawały dopiero od nowego startu.
   // Tylko przy przedłużeniu (nowy start mniej więcej na końcu trwającej umowy) — zwykła poprawka daty startu wymienia wszystkie.
   var przedluzenie = opts.poprzedniStart && opts.poprzedniStart<=today && opts.poprzedniKoniec && c.startKampanii>today && c.startKampanii>=coAddDays(opts.poprzedniKoniec, -14);
-  var bezZmianyStartu = opts.poprzedniStart===c.startKampanii && c.startKampanii>today; // ponowny zapis już przedłużonej umowy
-  var odKiedy = (przedluzenie || bezZmianyStartu) ? c.startKampanii : today;
+  var odKiedy = przedluzenie ? c.startKampanii : today;
+  // Umowa już przedłużona (start w przyszłości) i ponownie zapisana, także z poprawioną datą: zadania starej umowy sprzed startu
+  // zostają. coShiftWeekend, bo zadanie wypadające w weekend jest cofane na piątek.
+  if(opts.poprzedniStart>today && c.startKampanii>today) odKiedy = coShiftWeekend(opts.poprzedniStart<c.startKampanii ? opts.poprzedniStart : c.startKampanii);
+  if(odKiedy<today) odKiedy = today;
   if(!isNew){
     state.clientOps.tasks = state.clientOps.tasks.filter(function(t){
       return !(t.clientId===clientId && t.auto && !t.done && t.date && t.date>=odKiedy && CLIENT_OPS_REACTIVE_TASK_TYPES.indexOf(t.type)===-1);
@@ -22354,7 +22358,7 @@ window.addEventListener("pagehide", function(){ flushPush(); flushCrmFirestorePu
 // nieodróżnialny od pustej bazy: aplikacja kasowała wtedy lokalny podgląd wszystkich danych, a dokument
 // główny uznawała za nieistniejący i po powrocie sieci nadpisywała go swoim stanem. Do pierwszego
 // prawdziwego odczytu z serwera czekamy; potem działa jak zwykły onSnapshot (bez zmian samych metadanych).
-var sluchane = 0, odebrane = 0;
+var sluchane = 0, odebrane = 0, zapisPrzedOdczytem = false;
 function sluchajSerwera(ref, dalej, blad){
   var bylSerwer = false, ostatni = null;
   sluchane++;
@@ -22362,7 +22366,7 @@ function sluchajSerwera(ref, dalej, blad){
     bylSerwer = true; odebrane++;
     if(odebrane!==sluchane) return;
     window.__daneZSerwera = true;
-    if(pendingPush || pendingTasksPush || pendingCrmPush) setTimeout(scheduleFirestorePush, 0); // zmiany sprzed odczytu czekały na wysłanie
+    if(zapisPrzedOdczytem) setTimeout(scheduleFirestorePush, 0); // zmiany sprzed odczytu czekały na wysłanie
   }
   return onSnapshot(ref, {includeMetadataChanges:true}, function(snap){
     var json = snap.docChanges ? null : JSON.stringify(snap.data());
@@ -22379,6 +22383,7 @@ function startSync(){
   var originalSave = window.save;
   window.save = function(){
     originalSave();
+    if(!window.__daneZSerwera) zapisPrzedOdczytem = true;
     scheduleFirestorePush();
   };
   var docRef = doc(db, "workspace", "damian");
