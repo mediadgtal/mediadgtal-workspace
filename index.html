@@ -3941,6 +3941,7 @@ function addBrand(){
   save(); renderAll();
 }
 function autoPublishPastPosts(){
+  if(!window.__daneZSerwera) return; // na niepełnych danych dopisywałoby drugie wpisy w planie publikacji
   var today = todayStr();
   var changed = false;
   state.posts.forEach(function(p){
@@ -9264,6 +9265,18 @@ function clientOpsSyncRecurringSeriesTasks(clientId){
     var existing = {}, ids = {};
     state.clientOps.tasks.filter(function(t){ return t.seriesId===series.id; }).forEach(function(t){ existing[t.date]=true; ids[t.id]=true; });
     (series.excludedDates||[]).forEach(function(d){ existing[d]=true; });
+    if(series.freq==="monthly" && +series.startDate.slice(8)>28){
+      // Terminy dopisane przed 22.12.2026 uciekały (31.10 → 1.12 → 1.01…). Przestaw je na właściwe dni zamiast dopisywać drugie.
+      var stary = new Date(series.startDate+"T00:00:00");
+      clientOpsGenerateSeriesOccurrences(series).forEach(function(nowa){
+        var stara = isoLocal(stary); stary.setMonth(stary.getMonth()+1);
+        if(stara===nowa) return;
+        if((series.excludedDates||[]).indexOf(stara)!==-1) existing[nowa] = true; // usunięty przez Damiana — nie wracaj z nim
+        if(nowa<today || existing[nowa]) return;
+        var t = state.clientOps.tasks.filter(function(x){ return x.seriesId===series.id && !x.done && x.date===stara && x.id.indexOf("cot_"+series.id+"_")!==0; })[0];
+        if(t){ t.date = nowa; delete existing[stara]; existing[nowa] = true; added++; }
+      });
+    }
     clientOpsGenerateSeriesOccurrences(series).forEach(function(date){
       // 2026-12-22 — stałe id (seria+data): dwa urządzenia dopisujące ten sam termin tworzą jeden rekord, nie dwa
       var id = "cot_"+series.id+"_"+date;
@@ -9290,7 +9303,10 @@ function regenerateClientOpsAutoTasks(clientId, opts){
   var isNew = !!opts.isNew;
   // 2026-12-22 — po przedłużeniu umowy start jest w przyszłości; zadania sprzed nowego startu (ostatni raport,
   // rozliczenie gwarancji starej umowy) były kasowane, a nowe powstawały dopiero od nowego startu.
-  var odKiedy = (c.startKampanii && c.startKampanii>today) ? c.startKampanii : today;
+  // Tylko przy przedłużeniu (nowy start mniej więcej na końcu trwającej umowy) — zwykła poprawka daty startu wymienia wszystkie.
+  var przedluzenie = opts.poprzedniStart && opts.poprzedniStart<=today && opts.poprzedniKoniec && c.startKampanii>today && c.startKampanii>=coAddDays(opts.poprzedniKoniec, -14);
+  var bezZmianyStartu = opts.poprzedniStart===c.startKampanii && c.startKampanii>today; // ponowny zapis już przedłużonej umowy
+  var odKiedy = (przedluzenie || bezZmianyStartu) ? c.startKampanii : today;
   if(!isNew){
     state.clientOps.tasks = state.clientOps.tasks.filter(function(t){
       return !(t.clientId===clientId && t.auto && !t.done && t.date && t.date>=odKiedy && CLIENT_OPS_REACTIVE_TASK_TYPES.indexOf(t.type)===-1);
@@ -9632,6 +9648,7 @@ function saveClientOpsClientModal(){
   var ctx = window.__coModalCtx || {};
   var isEdit = !!ctx.id;
   var c = isEdit ? state.clientOps.clients.filter(function(x){ return x.id===ctx.id; })[0] : {id:uid("co"), createdAt:todayStr()};
+  var poprzedniStart = isEdit ? c.startKampanii : null, poprzedniKoniec = isEdit ? computeKoniecDate(c) : null;
   c.nazwa = nazwa;
   c.osobaKontaktowa = document.getElementById("coOsoba").value.trim();
   c.telefon = document.getElementById("coTelefon").value.trim();
@@ -9665,7 +9682,7 @@ function saveClientOpsClientModal(){
   var isNew = !isEdit;
   if(isNew){ state.clientOps.clients.push(c); pushClientOpsUndo({type:"addClient", id:c.id}); }
   clientOpsSyncKlienciBilling(c);
-  var added = regenerateClientOpsAutoTasks(c.id, {isNew:isNew});
+  var added = regenerateClientOpsAutoTasks(c.id, {isNew:isNew, poprzedniStart:poprzedniStart, poprzedniKoniec:poprzedniKoniec});
   var koniec = computeKoniecDate(c);
   closeClientOpsClientModal();
   clientOpsView = "karta"; clientOpsActiveClientId = c.id; clientOpsKartaTab = "zadania";
@@ -15418,6 +15435,8 @@ function crmPushT4ARow(c){
     // i nadpisywaliśmy wiersz INNEJ szkoły, gdy Tomek usunął albo przemianował naszą. Zmianę nazwy
     // rozpoznajemy teraz po t4aSheetName (nazwa ostatnio widziana w arkuszu), a w razie wątpliwości nie piszemy.
     if(!realRow && !komorka){ c.t4aSheetRow = null; return crmFindOrCreateT4ARow(c); } // wiersza już nie ma — dopisz od nowa
+    // ten sam numer wiersza dostały kiedyś dwa nasze kontakty (stary błąd) i wiersz należy do tego drugiego — dopisz ten od nowa
+    if(!realRow && state.crmContacts.some(function(x){ return x.id!==c.id && !x.deletedAt && x.t4aSheetRow===rn && t4aNazwa(x.name)===komorka; })){ c.t4aSheetRow = null; return crmFindOrCreateT4ARow(c); }
     if(!realRow) throw new Error("w wierszu "+rn+" jest inna szkoła, a tej nie ma w arkuszu — nic nie nadpisuję");
     return crmPushT4ARowActual(c, realRow);
   });
@@ -15660,7 +15679,8 @@ function t4aCliPushRow(r){
       if(t4aNazwa(rows[i][0])!==nazwa) continue;
       if(!state.t4aClients.some(function(x){ return x.id!==r.id && x.sheetRow===i+2 && t4aNazwa(x.nazwaStudia)===nazwa; })) rn = i+2;
     }
-    if(!rn && r.sheetRow && komorka) throw new Error("w wierszu "+r.sheetRow+" jest inny klient, a tego nie ma w arkuszu — nic nie nadpisuję");
+    var nasz = state.t4aClients.some(function(x){ return x.id!==r.id && x.sheetRow===r.sheetRow && t4aNazwa(x.nazwaStudia)===komorka; }); // patrz crmPushT4ARow
+    if(!rn && r.sheetRow && komorka && !nasz) throw new Error("w wierszu "+r.sheetRow+" jest inny klient, a tego nie ma w arkuszu — nic nie nadpisuję");
     if(!rn) rn = t4aPustyWiersz(rows);
     var wyslane = t4aCliSheetRowValues(r);
     return t4aFetchJson("/values/"+encodeURIComponent(T4ACLI_SHEET_TAB+"!A"+rn+":P"+rn)+"?valueInputOption=USER_ENTERED", {
@@ -17736,18 +17756,26 @@ function leadySave(patch, note){
   leadyUI.msg = "Zapisywanie…"; renderAll();
   return window.leadySetConfig(patch).then(function(){
     leadyUI.msg = (note||"Zapisano")+" ✓ — działa od następnego sprawdzenia (max 5 min).";
+    return true;
   }).catch(function(e){
     leadyUI.msg = "⚠️ Nie udało się zapisać: "+(e.message||e);
-  }).then(function(){ if(currentTab==="automatyzacje") renderAll(); });
+    return false;
+  }).then(function(ok){ if(currentTab==="automatyzacje") renderAll(); return ok; });
 }
 // 2026-12-22 — zmiana listy Zapów zawsze na świeżo pobranej liście: karta otwarta od rana zapisywała swoją starą
 // kopię i kasowała Zapy dodane w międzyczasie na innym urządzeniu.
+// Zmiany idą jedna po drugiej: dwa szybkie przełączenia czytały tę samą listę i drugie cofało pierwsze. Zwraca true, gdy zapisane.
+var leadyKolejka = Promise.resolve();
 function leadyZmienZapy(zmien, note){
   leadyUI.msg = "Zapisywanie…"; renderAll();
+  leadyKolejka = leadyKolejka.then(function(){ return leadyZmienZapyTeraz(zmien, note); });
+  return leadyKolejka;
+}
+function leadyZmienZapyTeraz(zmien, note){
   return window.leadyGetConfig().then(function(cfg){
     if(cfg){ leadyUI.cfg = cfg; if(!cfg.zapy) cfg.zapy = []; cfg.zapy.forEach(function(z){ if(!z.id) z.id = "z_"+z.form; }); }
     return leadySave(zmien(leadyUI.cfg), note);
-  }).catch(function(e){ leadyUI.msg = "⚠️ Nie udało się zapisać: "+(e.message||e); if(currentTab==="automatyzacje") renderAll(); });
+  }).catch(function(e){ leadyUI.msg = "⚠️ Nie udało się zapisać: "+(e.message||e); if(currentTab==="automatyzacje") renderAll(); return false; });
 }
 function leadyKanalName(id){
   var k = (leadyUI.cfg && leadyUI.cfg.kanaly) || LEADY_KANALY_DOMYSLNE;
@@ -18085,14 +18113,17 @@ function leadySaveZap(){
   if(problems.length){ alert("Uzupełnij: "+problems.join(", ")); return; }
   var clean = {}; Object.keys(e).forEach(function(k){ if(k.charAt(0)!=="_") clean[k]=e[k]; });
   clean.t = clean.t.trim(); clean.klient = (clean.klient||"").trim() || "Bez klienta";
-  leadyEdit = null;
-  var m = document.getElementById("leadyZapModal"); if(m) m.remove();
   leadyZmienZapy(function(cfg){
     var idx = cfg.zapy.map(function(z){ return z.id; }).indexOf(e.id);
     var zapy = cfg.zapy.filter(function(z){ return z.id!==e.id; });
     if(idx<0) zapy.push(clean); else zapy.splice(idx, 0, clean);
     return {zapy: zapy};
-  }, "Zapisano „"+clean.t+"”");
+  }, "Zapisano „"+clean.t+"”").then(function(ok){
+    if(!ok){ alert("Nie udało się zapisać Zapu. Okno zostaje otwarte, spróbuj jeszcze raz za chwilę."); return; }
+    if(leadyEdit!==e) return; // w międzyczasie otwarto inny Zap
+    leadyEdit = null;
+    var m = document.getElementById("leadyZapModal"); if(m) m.remove();
+  });
 }
 function leadyDeleteZap(){
   var e = leadyEdit; if(!e) return;
@@ -21102,6 +21133,37 @@ function bladZapisu(gdzie, err){
   console.error("Firestore batch push ("+gdzie+") nie powiódł się:", err);
   setSyncStatus("⚠ Część zmian nie zapisała się w chmurze");
 }
+// 2026-12-23 — zmiany zrobione, ZANIM przyszedł pierwszy odczyt z serwera (start bez internetu, wolne łącze).
+// Stary stan karty dalej nie może wygrać z serwerem (incydent 02.10), więc porównujemy trzy wersje: z chwili startu,
+// lokalną i z serwera. Zostaje lokalnie: rekord dodany po starcie oraz zmieniony po starcie, o ile na serwerze jest
+// dokładnie ten sam co przy starcie (nikt inny go w międzyczasie nie ruszył). W każdym innym wypadku wygrywa serwer.
+var przyStarcie = []; // funkcje zapamiętujące stan kolekcji, wołane na początku startSync()
+function mapaJson(lista){
+  var m = {};
+  (lista||[]).forEach(function(x){ if(x && x.id) m[x.id] = JSON.stringify(x); });
+  return m;
+}
+function mapaJsonPol(obj){
+  var m = {};
+  Object.keys(obj||{}).forEach(function(k){ m[k] = JSON.stringify(obj[k]); });
+  return m;
+}
+function zmianySprzedOdczytu(start, lokalne, serwer){
+  var zostaja = {};
+  if(!start) return zostaja;
+  Object.keys(lokalne).forEach(function(id){
+    var teraz = JSON.stringify(lokalne[id]);
+    if(teraz===undefined || teraz===start[id]) return;
+    if(start[id]===undefined){ if(!(id in serwer)) zostaja[id] = true; return; }
+    if((id in serwer) && mainStateCanonicalJson(serwer[id])===mainStateCanonicalJson(JSON.parse(start[id]))) zostaja[id] = true;
+  });
+  return zostaja;
+}
+function zSnapshotu(snap, pole){
+  var m = {};
+  snap.forEach(function(d){ m[d.id] = pole ? d.data()[pole] : d.data(); });
+  return m;
+}
 var crmContactsCol = collection(db, "workspace_crm_contacts");
 var crmLastPushed = {}; // id -> JSON.stringify ostatniej wersji faktycznie zapisanej w Firestore
 function crmContactDirtyIds(){
@@ -21577,6 +21639,13 @@ function stripUndefinedFields(obj){
 // zadania, klientów, finanse i drogę. Pierwszy snapshot = serwer zawsze wygrywa (tak jak przed
 // 23.09); ochrona niezapisanych edycji działa dopiero od drugiego snapshotu.
 var snapshotSyncedMaps = new WeakSet();
+var stanStartowy = new WeakMap(); // lastPushedMap -> {id: JSON z chwili startu}
+przyStarcie.push(function(){
+  var st = window.state;
+  [[crmLastPushed, st.crmContacts], [tasksLastPushed, st.tasks], [financeLastPushed, st.financeEntries],
+   [habitsLastPushed, st.habits], [postsLastPushed, st.posts]].forEach(function(p){ stanStartowy.set(p[0], mapaJson(p[1])); });
+  stanStartowy.set(drogaLastPushed, mapaJsonPol(st.droga));
+});
 // 2026-12-22 — czekaNaZapis: rekord usunięty lokalnie, którego usunięcie jeszcze nie poszło (debounce
 // 500ms), nie może wrócić na listę tylko dlatego, że w tym oknie przyszła zmiana z innego urządzenia.
 function mergeSnapshotArray(snap, currentArray, lastPushedMap, czekaNaZapis){
@@ -21584,7 +21653,7 @@ function mergeSnapshotArray(snap, currentArray, lastPushedMap, czekaNaZapis){
   snapshotSyncedMaps.add(lastPushedMap);
   var currentById = {};
   (currentArray||[]).forEach(function(item){ if(item && item.id) currentById[item.id] = item; });
-  var dirty = {};
+  var dirty = firstSync ? zmianySprzedOdczytu(stanStartowy.get(lastPushedMap), currentById, zSnapshotu(snap)) : {};
   if(!firstSync) Object.keys(currentById).forEach(function(id){
     if(lastPushedMap[id] !== JSON.stringify(currentById[id])) dirty[id] = true;
   });
@@ -21598,6 +21667,8 @@ function mergeSnapshotArray(snap, currentArray, lastPushedMap, czekaNaZapis){
     if(usunietyLokalnie) return;
     arr.push(dirty[d.id] ? currentById[d.id] : data);
   });
+  // rekordu nie ma już na serwerze: zapomnij go, inaczej przywrócony na innym urządzeniu wyglądałby jak usunięty tutaj
+  Object.keys(lastPushedMap).forEach(function(id){ if(!seen[id]) delete lastPushedMap[id]; });
   Object.keys(currentById).forEach(function(id){
     if(!seen[id] && dirty[id]) arr.push(currentById[id]);
   });
@@ -21608,7 +21679,7 @@ function mergeSnapshotObject(snap, currentObj, lastPushedMap){
   var firstSync = !snapshotSyncedMaps.has(lastPushedMap);
   snapshotSyncedMaps.add(lastPushedMap);
   currentObj = currentObj||{};
-  var dirty = {};
+  var dirty = firstSync ? zmianySprzedOdczytu(stanStartowy.get(lastPushedMap), currentObj, zSnapshotu(snap, "value")) : {};
   if(!firstSync) Object.keys(currentObj).forEach(function(k){
     if(lastPushedMap[k] !== JSON.stringify(currentObj[k])) dirty[k] = true;
   });
@@ -21631,6 +21702,8 @@ function makeIdListFirestoreSync(collectionName, getArray, setArray){
   var pushTimer = null;
   var pending = false;
   var hasSyncedOnce = false;
+  var start = null;
+  przyStarcie.push(function(){ start = mapaJson(getArray()); });
   function dirtyIds(){
     var ids = [];
     (getArray()||[]).forEach(function(item){
@@ -21706,7 +21779,7 @@ function makeIdListFirestoreSync(collectionName, getArray, setArray){
     var current = getArray()||[];
     var currentById = {};
     current.forEach(function(item){ if(item && item.id) currentById[item.id] = item; });
-    var dirty = {};
+    var dirty = hasSyncedOnce ? {} : zmianySprzedOdczytu(start, currentById, zSnapshotu(snap));
     // Pierwszy snapshot: serwer wygrywa (patrz komentarz 2026-10-02 przy mergeSnapshotArray).
     if(hasSyncedOnce) Object.keys(currentById).forEach(function(id){
       if(lastPushed[id] !== JSON.stringify(currentById[id])) dirty[id] = true;
@@ -21721,6 +21794,7 @@ function makeIdListFirestoreSync(collectionName, getArray, setArray){
       if(usunietyLokalnie) return; // patrz mergeSnapshotArray (2026-12-22)
       arr.push(dirty[d.id] ? currentById[d.id] : data);
     });
+    Object.keys(lastPushed).forEach(function(id){ if(!seen[id]) delete lastPushed[id]; }); // patrz mergeSnapshotArray
     Object.keys(currentById).forEach(function(id){
       if(!seen[id] && dirty[id]) arr.push(currentById[id]);
     });
@@ -21908,6 +21982,8 @@ function makeFieldMapFirestoreSync(collectionName, getObj, setObj){
   var pushTimer = null;
   var pending = false;
   var hasSyncedOnce = false;
+  var start = null;
+  przyStarcie.push(function(){ start = mapaJsonPol(getObj()); });
   function dirtyKeys(){
     var keys = [];
     Object.keys(getObj()||{}).forEach(function(k){
@@ -21976,7 +22052,7 @@ function makeFieldMapFirestoreSync(collectionName, getObj, setObj){
     // przed nadpisaniem niezapisanej lokalnej edycji echem z serwera, które przyszło w oknie
     // przed jej zaplanowanym (debounce 500ms) flush().
     var current = getObj()||{};
-    var dirty = {};
+    var dirty = hasSyncedOnce ? {} : zmianySprzedOdczytu(start, current, zSnapshotu(snap, "value"));
     // Pierwszy snapshot: serwer wygrywa (patrz komentarz 2026-10-02 przy mergeSnapshotArray).
     if(hasSyncedOnce) Object.keys(current).forEach(function(k){
       if(lastPushed[k] !== JSON.stringify(current[k])) dirty[k] = true;
@@ -22260,7 +22336,12 @@ var sluchane = 0, odebrane = 0;
 function sluchajSerwera(ref, dalej, blad){
   var bylSerwer = false, ostatni = null;
   sluchane++;
-  function pierwszy(){ bylSerwer = true; odebrane++; if(odebrane===sluchane) window.__daneZSerwera = true; }
+  function pierwszy(){
+    bylSerwer = true; odebrane++;
+    if(odebrane!==sluchane) return;
+    window.__daneZSerwera = true;
+    if(pendingPush || pendingTasksPush || pendingCrmPush) setTimeout(scheduleFirestorePush, 0); // zmiany sprzed odczytu czekały na wysłanie
+  }
   return onSnapshot(ref, {includeMetadataChanges:true}, function(snap){
     var json = snap.docChanges ? null : JSON.stringify(snap.data());
     if(!bylSerwer){
@@ -22272,6 +22353,7 @@ function sluchajSerwera(ref, dalej, blad){
   }, function(err){ if(!bylSerwer) pierwszy(); blad(err); });
 }
 function startSync(){
+  przyStarcie.forEach(function(f){ f(); });
   var originalSave = window.save;
   window.save = function(){
     originalSave();
