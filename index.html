@@ -18141,6 +18141,9 @@ if(typeof currentTab!=="undefined" && currentTab==="automatyzacje") renderAll();
 .cz-konflikt{color:#e0b050}
 .cz-wersja{display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 4px; border-bottom:1px solid var(--border)}
 .cz-wersja .btn{white-space:nowrap; flex-shrink:0}
+.cz-pisze{font-size:11px; color:var(--muted); padding:0 12px 4px}
+.cz-arkusz{border-left:2px solid var(--border); padding-left:10px; margin:4px 0 10px}
+.cz-arkusz a{color:var(--accent, #d9a441)}
 
 </style>
 <script>
@@ -18169,7 +18172,10 @@ if(typeof currentTab!=="undefined" && currentTab==="automatyzacje") renderAll();
 //   kroki: {
 //     k1: { typ: "wiadomosc", tekst: "hej {imie}", obraz: "https://…jpg", przyciski: [{ tytul: "Zaczynamy", dalej: "k2", tagi: ["x"] }], dalej: "k2", inaczej: "k9" },
 //     k2: { typ: "pytanie", tekst: "z jakiego miasta?", pole: "miasto", odpowiedzi: ["Poznań"], dalej: "k3" },
-//     k3: { typ: "akcje", tagi: ["t"], usunTagi: [], pola: { zrodlo: "ig" }, powiadom: "tekst dla Damiana", przypisz: true, wstrzymajGodz: 24, dalej: "k4" },
+//     k3: { typ: "akcje", tagi: ["t"], usunTagi: [], pola: { zrodlo: "ig" }, powiadom: "tekst dla Damiana", przypisz: true, wstrzymajGodz: 24, dalej: "k4",
+//           arkusz: { id: "<id arkusza Google>", zakladka: "Czat", kolumny: [{ naglowek: "Imię", wartosc: "{imie}" }, { naglowek: "Telefon", wartosc: "{pole.telefon}" }] } },
+//     Wiadomość może mieć pisze: 2 – bot pokazuje „pisze…” przez 2 s przed wysłaniem (max 5).
+//     W tekstach: {imie}, {pole.nazwa}, {data} (dd.mm.rrrr gg:mm, czas polski), {kanal} (Messenger/Instagram).
 //     k4: { typ: "warunek", jesli: { tag: "t" } | { brakTagow: ["a","b"] } | { pole: "miasto", rowne: "Poznań" } | { pole: "sale", zawiera: "1" } | { kanal: "ig" }, tak: "k5", nie: "k6" },
 //     k5: { typ: "opoznienie", minut: 60, dalej: "k6" },
 //     k6: { typ: "koniec" },
@@ -18189,6 +18195,8 @@ if(typeof currentTab!=="undefined" && currentTab==="automatyzacje") renderAll();
 // AKCJE: { typ: "wyslij", tekst, przyciski?: [{ tytul, payload }], odpowiedzi?: [..] } | { typ: "wyslij", obraz }
 //        { typ: "odpowiedz_publicznie", komentarzId, tekst } | { typ: "odpowiedz_prywatnie", komentarzId, tekst, przyciski? }
 //        { typ: "powiadom", tekst } | { typ: "przypisz" } | { typ: "zaplanuj", auto, krok, minut }
+//        { typ: "pisze", sekundy } – wskaźnik pisania przed wiadomością
+//        { typ: "arkusz", arkusz, zakladka, naglowki, wiersz } – dopisz wiersz w arkuszu Google klienta
 //        { typ: "wariant", auto, krok, i, wid }   – który wariant testu A/B wylosowano (wid = stałe id wariantu, do statystyk)
 // Losowanie: zd.los (0–1) zamiast Math.random – tylko w testach.
 
@@ -18212,8 +18220,15 @@ function pasujeSlowo(tekst, slowa, dopasowanie = "zawiera") {
   });
 }
 
-function wstaw(tekst, stan) {
+function dataPL(czas) {
+  const d = new Date(czas || Date.now());
+  const f = new Intl.DateTimeFormat("pl-PL", { timeZone: "Europe/Warsaw", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  return f.format(d).replace(",", "");
+}
+function wstaw(tekst, stan, czas) {
   return String(tekst || "")
+    .replace(/\{data\}/g, () => dataPL(czas))
+    .replace(/\{kanal\}/g, () => (stan.kanal === "ig" ? "Instagram" : "Messenger"))
     .replace(/\{imie\}/g, (stan.imie || "").split(" ")[0] || "")
     .replace(/\{pole\.([\w-]+)\}/g, (_, k) => (stan.pola && stan.pola[k] != null ? String(stan.pola[k]) : ""));
 }
@@ -18260,7 +18275,7 @@ function uruchom(auto, krokId, stan, akcje, czas, kontekst = {}) {
     if (stan.historia.length > 100) stan.historia.splice(0, stan.historia.length - 100);
 
     if (k.typ === "wiadomosc" || k.typ === "pytanie") {
-      const tekst = wstaw(k.tekst, stan);
+      const tekst = wstaw(k.tekst, stan, czas);
       const przyciski = (k.przyciski || []).map((p, i) => (p.url
         ? { tytul: wstaw(p.tytul, stan), url: wstaw(p.url, stan) }
         : { tytul: wstaw(p.tytul, stan), payload: payloadPrzycisku(auto.id, id, i) }));
@@ -18275,6 +18290,8 @@ function uruchom(auto, krokId, stan, akcje, czas, kontekst = {}) {
       }
       // Obraz idzie osobną wiadomością: przed tekstem, a po komentarzu – po prywatnej odpowiedzi (musi być tekstem).
       const obraz = k.obraz ? { typ: "wyslij", obraz: wstaw(k.obraz, stan) } : null;
+      // „pisze…” – nie przed prywatną odpowiedzią na komentarz (tam rozmowa jeszcze nie istnieje).
+      if (k.pisze > 0 && !wys.komentarzId) akcje.push({ typ: "pisze", sekundy: Math.min(5, +k.pisze) });
       const bezTekstu = !String(k.tekst || "").trim() && !przyciski.length;
       if (obraz && !wys.komentarzId) akcje.push(obraz);
       if (!bezTekstu || wys.komentarzId) akcje.push(wys);
@@ -18289,7 +18306,10 @@ function uruchom(auto, krokId, stan, akcje, czas, kontekst = {}) {
       if (k.usunTagi) stan.tagi = stan.tagi.filter((t) => !k.usunTagi.includes(t));
       Object.assign(stan.pola, k.pola || {});
       if (k.przypisz) akcje.push({ typ: "przypisz" });
-      if (k.powiadom) akcje.push({ typ: "powiadom", tekst: wstaw(k.powiadom === true ? `Nowa rozmowa do przejęcia: {imie} (${auto.nazwa})` : k.powiadom, stan) });
+      if (k.powiadom) akcje.push({ typ: "powiadom", tekst: wstaw(k.powiadom === true ? `Nowa rozmowa do przejęcia: {imie} (${auto.nazwa})` : k.powiadom, stan, czas) });
+      if (k.arkusz && k.arkusz.id && (k.arkusz.kolumny || []).length) akcje.push({
+        typ: "arkusz", arkusz: k.arkusz.id, zakladka: k.arkusz.zakladka || "Czat",
+        naglowki: k.arkusz.kolumny.map((c) => c.naglowek || ""), wiersz: k.arkusz.kolumny.map((c) => wstaw(c.wartosc, stan, czas)) });
       if (k.wstrzymajGodz) stan.pauzaDo = new Date(Date.parse(czas) + k.wstrzymajGodz * 3600 * 1000).toISOString();
       id = k.dalej; continue;
     }
@@ -18500,7 +18520,9 @@ function problemy(auto) {
     if (k.typ === "pytanie" && !k.pole) uwaga(`${n}: odpowiedź nie zapisze się w żadnym polu`, g);
     if (k.typ === "warunek" && (!k.tak && !k.nie)) uwaga(`${n}: warunek nigdzie nie prowadzi`, g);
     if (k.typ === "opoznienie" && !k.dalej) uwaga(`${n}: po opóźnieniu nic się nie dzieje`, g);
-    if (k.typ === "akcje" && !(k.tagi || []).length && !(k.usunTagi || []).length && !Object.keys(k.pola || {}).length && !k.powiadom && !k.przypisz && !k.wstrzymajGodz)
+    if (k.arkusz && !/^[\w-]{20,}$/.test(k.arkusz.id || "")) blad(`${n}: wklej link do arkusza Google (docs.google.com/spreadsheets/…)`, g);
+    if (k.arkusz && !(k.arkusz.kolumny || []).some((c) => String(c.wartosc || "").trim())) blad(`${n}: arkusz – dodaj co najmniej jedną kolumnę z wartością`, g);
+    if (k.typ === "akcje" && !(k.tagi || []).length && !(k.usunTagi || []).length && !Object.keys(k.pola || {}).length && !k.powiadom && !k.przypisz && !k.wstrzymajGodz && !k.arkusz)
       uwaga(`${n}: blok nic nie robi – wybierz akcję`, g);
     if (k.typ === "losowo") {
       const w = k.warianty || [], suma = w.reduce((s, x) => s + (+x.procent || 0), 0);
@@ -19084,6 +19106,7 @@ function czatHtmlBloku(id){
   var klasa = "cz-blok cz-t-"+k.typ + (czatUI.wybrany===id ? " cz-wybrany" : "") + (pr.some(function(p){ return p.waga==="blad"; }) ? " cz-blok-zly" : "");
   var s = "";
   if(k.typ==="wiadomosc" || k.typ==="pytanie"){
+    if(k.pisze) s += '<div class="cz-pisze" data-akcja="tekst">✍️ pisze… '+k.pisze+' s</div>';
     if(k.obraz) s += '<div class="cz-obraz" data-akcja="tekst"><img src="'+czatEsc(k.obraz)+'" alt="" loading="lazy" onerror="this.parentNode.textContent=\'🖼 obraz (podgląd niedostępny)\'"></div>';
     s += '<div class="cz-tresc'+(k.tekst?'':' cz-puste')+'" data-akcja="tekst">'+(k.tekst ? czatEsc(k.tekst) : 'Kliknij, żeby wpisać '+(k.typ==="pytanie"?"pytanie":"wiadomość")+'…')+'</div>';
     if(k.typ==="pytanie"){
@@ -19099,6 +19122,7 @@ function czatHtmlBloku(id){
     if(k.powiadom) w.push('<b>Powiadom na Slacku</b>'+czatEsc(k.powiadom===true?"tak":k.powiadom));
     if(k.przypisz) w.push('<b>Do przejęcia</b>oznacz do odpisania przez człowieka');
     if(k.wstrzymajGodz) w.push('<b>Wycisz bota</b>na '+k.wstrzymajGodz+' h');
+    if(k.arkusz) w.push('<b>Zapisz w arkuszu</b>zakładka „'+czatEsc(k.arkusz.zakladka||"Czat")+'” · '+((k.arkusz.kolumny||[]).map(function(c){ return czatEsc(c.naglowek||c.wartosc); }).join(", ")||"bez kolumn"));
     s += w.length ? w.map(function(x){ return '<div class="cz-akcja" data-akcja="tekst">'+x+'</div>'; }).join("") : '<div class="cz-akcja cz-puste" data-akcja="tekst">Kliknij, żeby wybrać akcje…</div>';
   }
   if(k.typ==="warunek"){
@@ -19142,7 +19166,7 @@ function czatHtmlStartu(){
   }).join("");
   return '<div class="cz-blok cz-wyzwalacz'+(czatUI.wybrany==="_start"?" cz-wybrany":"")+'" data-id="_start" style="left:'+u.x+'px; top:'+u.y+'px">'+
     '<div class="cz-glowa" data-uchwyt="_start"><span class="cz-ikona">▶</span><div><small>Start</small><b>Kiedy uruchomić?</b></div></div>'+
-    (poz || '<div class="cz-wyzw-pusto">Brak wyzwalacza – bez niego automatyzacja nigdy się nie uruchomi.</div>')+
+    (poz || '<div class="cz-wyzw-pusto">Brak wyzwalacza – uruchomi się tylko z bloku „Przejdź do automatyzacji” w innej automatyzacji.</div>')+
     '<button class="cz-dodaj-wyzw" data-akcja="dodajWyzw">+ Dodaj wyzwalacz</button>'+
     '<div class="cz-wyjscia"><div class="cz-wyj"><span class="cz-wyj-et">Potem</span><span class="cz-port'+(maStart?' cz-pelny':'')+'" data-blok="_start" data-wyj="start" role="button" tabindex="0" aria-label="Pierwszy krok" title="'+(maStart?'Przeciągnij, żeby zmienić pierwszy krok':'Kliknij: dodaj pierwszy krok')+'">'+(maStart?'':'+')+'</span></div></div></div>';
 }
@@ -19549,7 +19573,7 @@ function czatTagiAuto(){
   return Object.keys(s);
 }
 function czatWstawki(cel){
-  return '<div class="cz-wstawki">Wstaw: <button onclick="czatWstaw(\''+cel+'\',\'{imie}\')">Imię</button>'+czatPolaAuto().map(function(p){
+  return '<div class="cz-wstawki">Wstaw: <button onclick="czatWstaw(\''+cel+'\',\'{imie}\')">Imię</button><button onclick="czatWstaw(\''+cel+'\',\'{data}\')" title="Data i godzina">Data</button><button onclick="czatWstaw(\''+cel+'\',\'{kanal}\')" title="Messenger albo Instagram">Kanał</button>'+czatPolaAuto().map(function(p){
     return '<button onclick="czatWstaw(\''+cel+'\',\'{pole.'+czatEsc(p)+'}\')">'+czatEsc(p)+'</button>'; }).join("")+'</div>';
 }
 function czatWstaw(cel, t){
@@ -19572,6 +19596,8 @@ function czatRenderPanel(){
   h += czatPole("Nazwa bloku (widzisz ją tylko Ty)", '<input type="text" value="'+czatEsc(k.nazwa||"")+'" onfocus="czatZapamietaj()" oninput="czatEdytuj(\'nazwa\',this.value)">');
   if(k.typ==="wiadomosc" || k.typ==="pytanie"){
     h += czatPole(k.typ==="pytanie" ? "Pytanie" : "Treść wiadomości", '<textarea id="czP-tekst" maxlength="1000" placeholder="np. hej {imie}! 👋" onfocus="czatZapamietaj()" oninput="czatEdytuj(\'tekst\',this.value)">'+czatEsc(k.tekst||"")+'</textarea>') + czatWstawki("czP-tekst");
+    h += czatPole("Przed wysłaniem pokaż „pisze…”", '<select onchange="czatZapamietaj();czatEdytuj(\'pisze\',+this.value||undefined)">'+[[0,"nie"],[1,"1 s"],[2,"2 s"],[3,"3 s"],[5,"5 s"]].map(function(o){
+      return '<option value="'+o[0]+'"'+((k.pisze||0)===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join("")+'</select>', 'Rozmowa wygląda bardziej naturalnie. Nie działa przy pierwszej wiadomości po komentarzu.');
     if(k.typ==="wiadomosc") h += czatPole("Obraz (opcjonalnie)", '<input type="text" value="'+czatEsc(k.obraz||"")+'" placeholder="https://… link do obrazka (jpg, png)" onfocus="czatZapamietaj()" oninput="czatEdytuj(\'obraz\',this.value.trim())">', 'Wysyła się jako osobna wiadomość, przed tekstem.');
     if(k.typ==="pytanie"){
       var tryb = czatMaKlik(k) ? "wybor" : k.walidacja || "tekst";
@@ -19651,9 +19677,50 @@ function czatPanelAkcji(k, id){
     '<button class="btn small secondary" onclick="czatPoleAkcji(null,\'pole_'+(Object.keys(pola).length+1)+'\',\'\')">+ Pole</button>';
   h += czatPole("Powiadom mnie na Slacku", '<textarea id="czP-pow" style="min-height:70px" placeholder="Puste = bez powiadomienia. Np. {imie} prosi o telefon: {pole.telefon}" onfocus="czatZapamietaj()" oninput="czatEdytuj(\'powiadom\',this.value)">'+czatEsc(k.powiadom===true?"":(k.powiadom||""))+'</textarea>')+czatWstawki("czP-pow");
   h += '<label class="cz-check"><input type="checkbox" '+(k.przypisz?'checked':'')+' onchange="czatZapamietaj();czatEdytuj(\'przypisz\',this.checked)"> Oznacz rozmowę do przejęcia przez człowieka</label>';
+  h += czatPanelArkusza(k);
   h += czatPole("Wycisz bota dla tej osoby na (godzin)", '<input type="text" inputmode="numeric" value="'+czatEsc(k.wstrzymajGodz||"")+'" placeholder="puste = nie wyciszaj" onfocus="czatZapamietaj()" oninput="czatEdytuj(\'wstrzymajGodz\',parseInt(this.value,10)||undefined)">', 'Przydaje się na końcu rozmowy – bot nie wtrąca się, gdy odpisujesz sam.');
   h += czatPole("Następny krok", '<select onchange="czatZapamietaj();czatEdytuj(\'dalej\',this.value)">'+czatOpcjeCelu(k.dalej, id)+'</select>');
   return h;
+}
+function czatPanelArkusza(k){
+  var ar = k.arkusz;
+  var h = '<label class="cz-check"><input type="checkbox" '+(ar?'checked':'')+' onchange="czatArkuszWl(this.checked)"> Zapisz w arkuszu Google (nowy wiersz)</label>';
+  if(!ar) return h;
+  var opcje = ["{data}","{imie}","{kanal}"].concat(czatPolaAuto().map(function(p){ return "{pole."+p+"}"; }));
+  h += '<div class="cz-arkusz">'+
+    czatPole("Link do arkusza", '<input type="text" value="'+czatEsc(ar.id ? "https://docs.google.com/spreadsheets/d/"+ar.id+"/edit" : "")+'" placeholder="https://docs.google.com/spreadsheets/d/…" onfocus="czatZapamietaj()" onchange="czatArkuszLink(this.value)">',
+      ar.id ? '<a href="https://docs.google.com/spreadsheets/d/'+czatEsc(ar.id)+'/edit" target="_blank" rel="noopener">Otwórz arkusz ↗</a> · arkusz musi być udostępniony kontu Damiana (jak arkusze leadów).' : 'Wklej link z paska przeglądarki. Arkusz musi być udostępniony kontu Damiana (jak arkusze leadów).')+
+    czatPole("Zakładka", '<input type="text" value="'+czatEsc(ar.zakladka||"")+'" placeholder="Czat" onfocus="czatZapamietaj()" oninput="czatK().arkusz.zakladka=this.value.trim()||undefined;czatZmieniono();czatRysujPlansze()">', 'Jeśli jej nie ma, bot ją założy i wpisze nagłówki.')+
+    '<label>Kolumny (od lewej)</label>'+(ar.kolumny||[]).map(function(c, i){
+      return '<div class="cz-rzad"><input type="text" value="'+czatEsc(c.naglowek||"")+'" placeholder="Nagłówek" style="flex:0 0 110px" onfocus="czatZapamietaj()" oninput="czatArkuszKol('+i+',\'naglowek\',this.value)">'+
+        '<input type="text" list="czArkOpcje" value="'+czatEsc(c.wartosc||"")+'" placeholder="np. {pole.telefon}" onfocus="czatZapamietaj()" oninput="czatArkuszKol('+i+',\'wartosc\',this.value)">'+
+        '<button class="cz-x" title="Usuń kolumnę" onclick="czatArkuszUsunKol('+i+')">✕</button></div>'; }).join("")+
+    czatDatalista("czArkOpcje", opcje)+
+    '<div class="cz-rzad cz-zawijaj"><button class="btn small secondary" onclick="czatArkuszDodajKol()">+ Kolumna</button><button class="btn small secondary" onclick="czatArkuszZPol()" title="Data, imię, kanał i wszystkie pola z tej automatyzacji">Uzupełnij z pól</button></div>'+
+    '<div class="cz-uwaga">Wartość to tekst z wstawkami: {data} (data i godzina), {imie}, {kanal}, {pole.nazwa}.</div></div>';
+  return h;
+}
+function czatKolumnyZPol(){
+  return [{naglowek:"Data", wartosc:"{data}"}, {naglowek:"Imię", wartosc:"{imie}"}, {naglowek:"Kanał", wartosc:"{kanal}"}].concat(czatPolaAuto().map(function(p){ return {naglowek:p, wartosc:"{pole."+p+"}"}; }));
+}
+function czatArkuszWl(wl){
+  czatZapamietaj(); var k = czatK();
+  if(wl) k.arkusz = {id:"", zakladka:"Czat", kolumny:czatKolumnyZPol()}; else delete k.arkusz;
+  czatZmieniono(); czatOdswiezEdytor();
+}
+function czatArkuszLink(v){
+  var m = String(v||"").match(/\/d\/([\w-]{20,})/) || String(v||"").trim().match(/^([\w-]{20,})$/);
+  czatK().arkusz.id = m ? m[1] : String(v||"").trim();
+  czatZmieniono(); czatOdswiezEdytor();
+}
+function czatArkuszKol(i, pole, wart){ czatK().arkusz.kolumny[i][pole] = wart; czatZmieniono(); czatRysujPlansze(); czatOdswiezPasek(); }
+function czatArkuszDodajKol(){ czatZapamietaj(); czatK().arkusz.kolumny.push({naglowek:"", wartosc:""}); czatZmieniono(); czatOdswiezPanel(); }
+function czatArkuszUsunKol(i){ czatZapamietaj(); czatK().arkusz.kolumny.splice(i, 1); czatZmieniono(); czatOdswiezEdytor(); }
+function czatArkuszZPol(){
+  czatZapamietaj(); var ar = czatK().arkusz, jest = {};
+  ar.kolumny.forEach(function(c){ jest[c.wartosc] = 1; });
+  czatKolumnyZPol().forEach(function(c){ if(!jest[c.wartosc]) ar.kolumny.push(c); });
+  czatZmieniono(); czatOdswiezEdytor();
 }
 function czatPanelWarunku(k, id){
   var j = k.jesli||{}, r = j.kanal ? "kanal" : j.brakTagow ? "brakTagow" : j.pole!=null && !j.tag ? ("rowne" in j ? "rowne" : "zawiera" in j ? "zawiera" : j.puste ? "puste" : "wypelnione") : "tag";
@@ -19830,6 +19897,8 @@ function czatTestZdarzenie(zd){
     else if(a.typ==="odpowiedz_publicznie") t.rozmowa.push({k:"sys", t:"💬 Odpowiedź pod komentarzem: "+a.tekst});
     else if(a.typ==="przypisz") t.rozmowa.push({k:"sys", t:"👤 Rozmowa oznaczona do przejęcia"});
     else if(a.typ==="zaplanuj") t.rozmowa.push({k:"sys", t:"⏱ Dalszy ciąg za "+a.minut+" min", dalej:{auto:a.auto, krok:a.krok, minut:a.minut}});
+    else if(a.typ==="arkusz") t.rozmowa.push({k:"sys", t:"📊 Arkusz („"+a.zakladka+"”): "+a.wiersz.join(" | ")});
+    else if(a.typ==="pisze") t.rozmowa.push({k:"sys", t:"✍️ pisze… "+a.sekundy+" s"});
     else if(a.typ==="wariant"){ var kw = (czatAutoPoId(a.auto)||czatUI.auto).kroki[a.krok], vw = kw && kw.warianty && kw.warianty[a.i]; t.rozmowa.push({k:"sys", t:"🎲 Wylosowano wariant "+(vw ? (vw.nazwa||String.fromCharCode(65+a.i)) : a.i+1)}); }
     else if(a.typ==="blad" || a.typ==="pominieto") t.rozmowa.push({k:"sys", t:"⚠️ "+a.tekst});
   });
