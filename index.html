@@ -13764,11 +13764,11 @@ function registerClientMapPin(name, city, category, source, targetState, mode){
   if(!name) return null;
   if(!ts.clientMapPins) ts.clientMapPins = [];
   var norm = normalizeName(name);
-  var existing = ts.clientMapPins.filter(function(p){ return normalizeName(p.name)===norm; })[0];
+  // 2026-12-23 — osobno dla Marketingu i Tool4Arts: dodanie klienta do Tool4Arts przejmowało jego pinezkę i znikał z mapy Marketing
+  var existing = ts.clientMapPins.filter(function(p){ return normalizeName(p.name)===norm && (p.mode==="tool4arts")===(mode==="tool4arts"); })[0];
   if(existing){
     if(!existing.city && city) existing.city = (city||"").trim();
     if(!existing.category && category) existing.category = category;
-    if(mode && !existing.mode) existing.mode = mode;
     return existing;
   }
   var pin = {id:uid("cmp"), name:name, city:(city||"").trim(), category:category||"", source:source||"app"};
@@ -13789,7 +13789,9 @@ function clientMapEntries(){
   if(clientMapFilter==="tool4arts"){
     var fromCrm = crmT4AClientContacts()
       .map(function(c){ return {id:c.id, name:c.name, city:c.city, category:c.category, mode:"tool4arts"}; });
-    var manual = (state.clientMapPins||[]).filter(function(p){ return !p.deletedAt && p.mode==="tool4arts"; })
+    var zCrm = {};
+    fromCrm.forEach(function(c){ zCrm[normalizeName(c.name)] = true; }); // ten sam klient z CRM i z pinezki liczył się podwójnie
+    var manual = (state.clientMapPins||[]).filter(function(p){ return !p.deletedAt && p.mode==="tool4arts" && !zCrm[normalizeName(p.name)]; })
       .map(function(p){ return {id:p.id, name:p.name, city:p.city, category: p.category || findContactCategory(p.name) || "", mode:"tool4arts"}; });
     return fromCrm.concat(manual);
   }
@@ -13888,7 +13890,8 @@ function openClientPinModal(cityKey, index){
   __clientPinModalCtx = {cityKey:cityKey, index:index};
 
   var matchedContact = null;
-  if(e.mode==="tool4arts"){
+  var pinezka = (state.clientMapPins||[]).some(function(p){ return p.id===e.id; }); // klienci z CRM nie mają pinezki do edycji
+  if(!pinezka){
     matchedContact = (state.crmContacts||[]).filter(function(x){ return x.id===e.id && !x.deletedAt; })[0];
   } else {
     var norm = normalizeName(e.name);
@@ -13903,7 +13906,7 @@ function openClientPinModal(cityKey, index){
     '</div>'
   ) : '';
 
-  var editButtons = (e.mode==="marketing") ?
+  var editButtons = pinezka ?
     '<button class="btn secondary small" onclick="openMapPinModal(\''+e.id+'\')">Edytuj</button>'+
     '<button class="btn danger small" onclick="deleteMapPin(\''+e.id+'\')">Usuń</button>' : '';
 
