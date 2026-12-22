@@ -18291,7 +18291,12 @@ function czatKopia(o){ return JSON.parse(JSON.stringify(o)); }
 
 // ---------- Dane ----------
 function czatWczytajListe(){
-  if(!window.czatLista){ czatUI.blad = "Połączenie z bazą jeszcze się ładuje…"; return Promise.resolve(); }
+  if(!window.czatLista){ // moduł z bazą jeszcze się ładuje – spróbuj za chwilę
+    czatUI._proby = (czatUI._proby||0) + 1;
+    if(czatUI._proby > 40){ czatUI.blad = "Nie udało się połączyć z bazą. Odśwież stronę."; if(currentTab==="automatyzacje") renderAll(); }
+    else setTimeout(czatWczytajListe, 500);
+    return Promise.resolve();
+  }
   czatUI.ladowanie = true;
   return window.czatLista().then(function(l){ czatUI.lista = l; czatUI.blad = null; })
     .catch(function(e){ czatUI.blad = (e && e.code==="permission-denied")
@@ -19147,6 +19152,9 @@ window.leadyGetConfig = function(){ return getDoc(doc(db, "leady_konfiguracja", 
 window.leadySetConfig = function(patch){ return setDoc(doc(db, "leady_konfiguracja", "glowna"), patch, {merge:true}); };
 window.leadyGetStatus = function(){ return getDoc(doc(db, "leady_stan", "ostatni_przebieg")).then(function(s){ return s.exists() ? s.data() : null; }); };
 window.leadyTerazFn = httpsCallable(functionsInstance, "leadyTeraz", {timeout: 300000});
+// 2026-12-22 — Automatyzacje → Czat (zamiennik ManyChata): automatyzacje w czat_automatyzacje/{id}.
+window.czatLista = function(){ return getDocs(collection(db, "czat_automatyzacje")).then(function(sn){ var l = []; sn.forEach(function(d){ l.push(Object.assign({}, d.data(), {id:d.id})); }); return l; }); };
+window.czatZapiszDoc = function(a){ var d = JSON.parse(JSON.stringify(a)); var id = d.id; delete d.id; return setDoc(doc(db, "czat_automatyzacje", id), d); };
 
 var gate = document.getElementById("authGate");
 var gateTitle = document.getElementById("gateTitle");
