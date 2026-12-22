@@ -18124,6 +18124,17 @@ if(typeof currentTab!=="undefined" && currentTab==="automatyzacje") renderAll();
   .cz-dodaj>span{display:none}
 }
 
+/* Kontakty */
+.cz-licznik{display:inline-block; min-width:18px; padding:0 5px; margin-left:4px; border-radius:99px; background:#e5484d; color:#fff; font-size:11px; line-height:18px; text-align:center}
+.cz-status{display:inline-block; font-size:12px; padding:2px 8px; border-radius:99px; background:var(--sidebar-bg); border:1px solid var(--border); margin:1px 0; white-space:nowrap}
+.cz-st-ludz{border-color:#e5484d; color:#ff9592}
+.cz-st-czeka{border-color:#7c66dc; color:#b9a8ff}
+.cz-dziennik{margin-top:14px}
+.cz-dziennik summary{cursor:pointer; color:var(--muted-light); font-size:13px}
+.cz-filtry{display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:flex-end}
+.cz-filtry .cz-check{white-space:nowrap}
+.cz-modal-stopka a.btn{text-decoration:none}
+
 </style>
 <script>
 // Silnik rozmów – kopia functions/silnik.js z ~/czat-mediadgtal (ta sama logika co na serwerze).
@@ -18159,7 +18170,8 @@ if(typeof currentTab!=="undefined" && currentTab==="automatyzacje") renderAll();
 // }
 //
 // STAN KONTAKTU: { id, kanal, imie, tagi: [], pola: {}, czeka: null | { auto, krok, od }, pauzaDo: ISO|null,
-//                  ostatniaOdUzytkownika: ISO, historia: [{ auto, krok, czas }] }
+//                  ostatniaOdUzytkownika: ISO, historia: [{ auto, krok, czas }],
+//                  ostatnieUruchomienie: { auto, wyzwalacz, czas } }   – do statystyk „uruchomienia”
 //
 // ZDARZENIE: { typ: "wiadomosc", tekst, payload?, story?: true, reklama?: { adId, ref }, czas }
 //            | { typ: "reklama", adId, ref?, czas } | { typ: "wzmianka", czas } | { typ: "komentarz", tekst, postId, komentarzId, czas }
@@ -18395,6 +18407,7 @@ function przetworz(automatyzacje, stanWe, zd) {
       akcje.push({ typ: "odpowiedz_publicznie", komentarzId: zd.komentarzId, tekst: wstaw(warianty[i], stan) });
     }
     stan.czeka = null;
+    stan.ostatnieUruchomienie = { auto: traf.auto.id, wyzwalacz: traf.w.typ, czas };
     uruchom(traf.auto, traf.auto.start, stan, akcje, czas, { komentarzId: zd.komentarzId });
     return { akcje, stan };
   }
@@ -18419,6 +18432,7 @@ function przetworz(automatyzacje, stanWe, zd) {
   if (traf) {
     if (traf.w.typ === "domyslna") stan.domyslnaOstatnio = czas;
     stan.czeka = null;
+    stan.ostatnieUruchomienie = { auto: traf.auto.id, wyzwalacz: traf.w.typ, czas };
     uruchom(traf.auto, traf.auto.start, stan, akcje, czas);
   }
   return { akcje, stan };
@@ -18537,7 +18551,19 @@ function czatWczytaj(){
     .catch(function(e){ czatUI.blad = (e && e.code==="permission-denied")
       ? "Baza nie pozwala jeszcze na automatyzacje czatu – trzeba wgrać reguły dostępu (jedna komenda, patrz instrukcja od Claude)."
       : (e.message||String(e)); })
-    .then(function(){ czatUI.ladowanie = false; czatOdswiez(); });
+    .then(function(){ czatUI.ladowanie = false; czatOdswiez(); czatWczytajStatystyki(); });
+}
+// Statystyki uruchomień (zapisuje serwer). Brak reguł albo danych = po prostu bez liczb.
+function czatWczytajStatystyki(){
+  if(!window.czatPobierz || !czatUI.dane) return;
+  window.czatPobierz("czat_statystyki").then(function(l){ czatUI.dane.stat = l; czatOdswiez(); }).catch(function(){ czatUI.dane.stat = null; });
+}
+function czatStat(id){
+  var st = czatUI.dane && czatUI.dane.stat && czatUI.dane.stat.filter(function(x){ return x.id===id; })[0];
+  if(!st) return null;
+  var od = new Date(Date.now() - 6*86400000).toISOString().slice(0,10), t = 0;
+  Object.keys(st.dni||{}).forEach(function(d){ if(d >= od) t += st.dni[d]; });
+  return {razem: st.uruchomienia||0, tydzien: t, ostatnio: st.ostatnio};
 }
 function czatOdswiez(){ if(currentTab==="automatyzacje" && leadyUI.sub==="czat") renderAll(); }
 function czatKlucz(kolekcja){ return kolekcja==="czat_automatyzacje" ? "auto" : kolekcja==="czat_wzory" ? "wzory" : "konta"; }
@@ -18619,7 +18645,8 @@ function czatOpisWyzw0(w){
 function czatRenderSekcje(){
   var s = czatUI.sekcja;
   function b(id, t){ return '<button class="cz-pill'+(s===id?' cz-pill-on':'')+'" onclick="czatUI.sekcja=\''+id+'\';czatUI.msg=\'\';renderAll()">'+t+'</button>'; }
-  return '<div class="cz-sekcje">'+b("automatyzacje","Automatyzacje")+b("wzory","Wzory")+b("konta","Konta klientów")+'</div>';
+  var dp = (czatUI.kontakty||[]).filter(function(k){ return k.doPrzejecia; }).length;
+  return '<div class="cz-sekcje">'+b("automatyzacje","Automatyzacje")+b("kontakty","Kontakty"+(dp?' <span class="cz-licznik">'+dp+'</span>':''))+b("wzory","Wzory")+b("konta","Konta klientów")+'</div>';
 }
 function czatRenderLista(){
   var d = czatUI.dane, l = d.auto.slice();
@@ -18635,7 +18662,7 @@ function czatRenderLista(){
     return h + '<div class="cz-pusto"><b>Nie ma tu jeszcze automatyzacji.</b><br>Kliknij „+ Nowa automatyzacja” – możesz zacząć od pustej albo od wzoru (np. POLICZ).</div>'+
       (czatUI.msg ? '<div class="cz-msg">'+czatEsc(czatUI.msg)+'</div>' : '')+'</div>';
   }
-  h += '<table class="cz-lista"><thead><tr><th style="width:70px">Włączona</th><th>Automatyzacja</th><th>Klient</th><th>Kanały</th><th>Zmieniono</th><th></th></tr></thead><tbody>'+
+  h += '<table class="cz-lista"><thead><tr><th style="width:70px">Włączona</th><th>Automatyzacja</th><th>Klient</th><th>Kanały</th><th title="Ile razy automatyzacja wystartowała (jak „Runs” w ManyChacie)">Uruchomienia</th><th>Zmieniono</th><th></th></tr></thead><tbody>'+
     l.map(function(a){
       var otworz = ' onclick="czatOtworz(\''+czatEsc(a.id)+'\')"';
       return '<tr class="cz-wiersz">'+
@@ -18644,6 +18671,7 @@ function czatRenderLista(){
           return '<div class="cz-wyzw">'+((CZAT_WYZW[w.typ]||{}).ikona||"")+' '+czatEsc(czatOpisWyzw(w))+'</div>'; }).join("")+'</td>'+
         '<td'+otworz+'>'+czatEsc(a.klient||"MediaDGtal")+'</td>'+
         '<td'+otworz+'>'+(a.kanaly||[]).map(function(k){ return k==="fb"?"Messenger":"Instagram"; }).join(", ")+'</td>'+
+        '<td'+otworz+'>'+(function(st){ return st ? '<b>'+st.razem+'</b><div class="cz-szary">7 dni: '+st.tydzien+'</div>' : '<span class="cz-szary">0</span>'; })(czatStat(a.id))+'</td>'+
         '<td'+otworz+'>'+(a.zmieniono ? leadyFmtTime(a.zmieniono) : "—")+'</td>'+
         '<td class="cz-akcje-wiersza"><button class="btn small secondary" onclick="czatOtworz(\''+czatEsc(a.id)+'\')">Edytuj</button> '+
           '<button class="btn small secondary" title="Duplikuj" onclick="czatDuplikujAuto(\''+czatEsc(a.id)+'\')">⧉</button> '+
@@ -19764,13 +19792,121 @@ function czatRender(){
   if(czatUI.blad) return '<div class="card">⚠️ '+czatEsc(czatUI.blad)+' <button class="btn small secondary" onclick="czatUI.blad=null;czatUI._proby=0;czatWczytaj()">Spróbuj ponownie</button></div>';
   if(!czatUI.dane){ if(!czatUI.ladowanie){ czatUI.ladowanie = true; setTimeout(czatWczytaj, 0); } return '<div class="card cz-szary">Ładowanie…</div>'; }
   if(czatUI.widok==="edytor" && czatUI.auto) return czatRenderEdytor();
-  return czatRenderSekcje() + (czatUI.sekcja==="wzory" ? czatRenderWzory() : czatUI.sekcja==="konta" ? czatRenderKonta() : czatRenderLista());
+  return czatRenderSekcje() + (czatUI.sekcja==="wzory" ? czatRenderWzory() : czatUI.sekcja==="konta" ? czatRenderKonta() : czatUI.sekcja==="kontakty" ? czatRenderKontakty() : czatRenderLista());
 }
 function czatPoRenderze(){
   if(czatUI.widok!=="edytor" || !czatUI.auto) return;
   czatRysujPlansze(); czatPodepnijPlansze();
   if(czatUI._ulozPoRenderze){ czatUI._ulozPoRenderze = false; var a = czatUI.auto; a.uklad = {_start:{x:0,y:0}}; czatUzupelnijUklad(a); czatRysujPlansze(); }
   if(czatUI._dopasowane!==czatUI.auto.id){ czatUI._dopasowane = czatUI.auto.id; czatDopasuj(0.6); }
+}
+
+
+// ================= KONTAKTY =================
+// Osoby, które pisały do bota (czat_kontakty – zapisuje serwer). Stąd: podgląd tagów/pól/historii,
+// „obsłużone” (zdejmuje „do przejęcia”), wznowienie bota po ręcznej rozmowie, usunięcie kontaktu.
+var czatKF = {klient:"", szukaj:"", tylkoDoPrzejecia:false};
+function czatWczytajKontakty(){
+  if(czatUI._kLaduje || !window.czatPobierzOstatnie) return;
+  czatUI._kLaduje = true; czatUI.kBlad = null;
+  Promise.all([window.czatPobierzOstatnie("czat_kontakty", "ostatnio", 500),
+               window.czatPobierzOstatnie("czat_dziennik", "czas", 30).catch(function(){ return []; })])
+    .then(function(w){ czatUI.kontakty = w[0]; czatUI.dziennik = w[1]; })
+    .catch(function(e){ czatUI.kontakty = []; czatUI.kBlad = (e && e.code==="permission-denied") ? "Brak dostępu do kontaktów – trzeba wgrać nowe reguły bazy (komenda od Claude)." : (e.message||String(e)); })
+    .then(function(){ czatUI._kLaduje = false; czatOdswiez(); });
+}
+function czatNazwaAuto(id){ var a = czatUI.dane && czatUI.dane.auto.filter(function(x){ return x.id===id; })[0]; return a ? a.nazwa : id; }
+function czatNazwaKroku(autoId, krok){
+  var a = czatUI.dane && czatUI.dane.auto.filter(function(x){ return x.id===autoId; })[0], k = a && a.kroki && a.kroki[krok];
+  return k ? (k.nazwa || (CZAT_KROKI[k.typ]||{}).nazwa || krok) : krok;
+}
+function czatKontoKontaktu(k){
+  var konto = String(k.id||"").split("_")[1];
+  return (czatUI.dane && czatUI.dane.konta.filter(function(x){ return x.id===konto; })[0]) || {id:konto};
+}
+function czatStatusKontaktu(k){
+  var t = [], teraz = new Date().toISOString();
+  if(k.doPrzejecia) t.push('<span class="cz-status cz-st-ludz">🙋 do przejęcia</span>');
+  if(k.pauzaDo && k.pauzaDo > teraz) t.push('<span class="cz-status">🔇 bot cicho do '+czatEsc(leadyFmtTime(k.pauzaDo))+'</span>');
+  if(k.czeka) t.push('<span class="cz-status cz-st-czeka">⏳ czeka na odpowiedź: '+czatEsc(czatNazwaAuto(k.czeka.auto))+'</span>');
+  return t.join(" ") || '<span class="cz-szary">—</span>';
+}
+function czatRenderKontakty(){
+  if(!czatUI.kontakty){ czatWczytajKontakty(); return '<div class="card"><div class="cz-pusto">Ładowanie kontaktów…</div></div>'; }
+  var f = czatKF, l = czatUI.kontakty.slice(), q = f.szukaj.trim().toLowerCase();
+  if(f.klient) l = l.filter(function(k){ return k.klient===f.klient; });
+  if(f.tylkoDoPrzejecia) l = l.filter(function(k){ return k.doPrzejecia; });
+  if(q) l = l.filter(function(k){ return JSON.stringify([k.imie, k.tagi, k.pola]).toLowerCase().indexOf(q) >= 0; });
+  var klienci = {}; czatUI.kontakty.forEach(function(k){ if(k.klient) klienci[k.klient] = 1; });
+  var h = '<div class="card"><div class="cz-naglowek"><div><h3>Kontakty</h3><div class="cz-podtytul">Osoby, które pisały do bota: tagi, odpowiedzi zapisane w polach i to, na czym skończyły. „Do przejęcia” = bot oddał rozmowę Tobie.</div></div>'+
+    '<div class="cz-filtry">'+
+      '<input type="search" class="cz-select" style="width:230px" placeholder="Szukaj: imię, tag, odpowiedź" value="'+czatEsc(f.szukaj)+'" oninput="czatKF.szukaj=this.value;czatOdswiezKontakty()" aria-label="Szukaj kontaktu">'+
+      '<select class="cz-select" style="width:auto" onchange="czatKF.klient=this.value;renderAll()" aria-label="Klient"><option value="">Wszyscy klienci</option>'+
+        Object.keys(klienci).sort().map(function(k){ return '<option'+(k===f.klient?' selected':'')+'>'+czatEsc(k)+'</option>'; }).join("")+'</select>'+
+      '<label class="cz-check" style="margin:0"><input type="checkbox" '+(f.tylkoDoPrzejecia?'checked':'')+' onchange="czatKF.tylkoDoPrzejecia=this.checked;renderAll()"> tylko do przejęcia</label>'+
+      '<button class="btn small secondary" onclick="czatUI.kontakty=null;renderAll()">↻ Odśwież</button></div></div>';
+  if(czatUI.kBlad) h += '<div class="cz-info">⚠️ '+czatEsc(czatUI.kBlad)+'</div>';
+  h += '<div id="czKontaktyTabela">'+czatTabelaKontaktow(l)+'</div>';
+  h += czatRenderDziennik();
+  return h + (czatUI.msg?'<div class="cz-msg">'+czatEsc(czatUI.msg)+'</div>':'') + '</div>';
+}
+function czatOdswiezKontakty(){
+  var el = document.getElementById("czKontaktyTabela"); if(!el) return;
+  var f = czatKF, q = f.szukaj.trim().toLowerCase(), l = czatUI.kontakty.filter(function(k){
+    return (!f.klient || k.klient===f.klient) && (!f.tylkoDoPrzejecia || k.doPrzejecia) && (!q || JSON.stringify([k.imie, k.tagi, k.pola]).toLowerCase().indexOf(q) >= 0); });
+  el.innerHTML = czatTabelaKontaktow(l);
+}
+function czatTabelaKontaktow(l){
+  if(!czatUI.kontakty.length) return '<div class="cz-pusto"><b>Nikt jeszcze nie pisał do bota.</b><br>Kontakty pojawią się tutaj, gdy bot zostanie podłączony do Messengera i Instagrama.</div>';
+  if(!l.length) return '<div class="cz-pusto">Brak kontaktów dla tych filtrów.</div>';
+  return '<table class="cz-lista"><thead><tr><th>Kontakt</th><th>Klient</th><th>Tagi</th><th>Status</th><th>Ostatnio</th><th></th></tr></thead><tbody>'+l.map(function(k){
+    var konto = czatKontoKontaktu(k);
+    return '<tr class="cz-wiersz" onclick="czatKontaktOkno(\''+czatEsc(k.id)+'\')"><td><b>'+czatEsc(k.imie||"(bez imienia)")+'</b><div class="cz-szary">'+(k.kanal==="ig"?"Instagram":"Messenger")+(konto.uzytkownik?' · @'+czatEsc(konto.uzytkownik):'')+'</div></td>'+
+      '<td>'+czatEsc(k.klient||"")+'</td>'+
+      '<td>'+(k.tagi||[]).map(function(t){ return '<span class="cz-chip">'+czatEsc(t)+'</span>'; }).join(" ")+'</td>'+
+      '<td>'+czatStatusKontaktu(k)+'</td><td class="cz-szary">'+(k.ostatnio?czatEsc(leadyFmtTime(k.ostatnio)):'—')+'</td>'+
+      '<td><button class="btn small secondary">Szczegóły</button></td></tr>'; }).join("")+'</tbody></table>';
+}
+function czatRenderDziennik(){
+  var l = (czatUI.dziennik||[]).filter(function(d){ return d.typ==="blad"; });
+  if(!l.length) return '';
+  return '<details class="cz-dziennik"><summary>⚠️ Ostatnie błędy bota ('+l.length+')</summary><table class="cz-lista"><tbody>'+l.map(function(d){
+    return '<tr><td class="cz-szary" style="white-space:nowrap">'+czatEsc(leadyFmtTime(d.czas))+'</td><td>'+czatEsc(d.klient||d.konto||"")+'</td><td>'+czatEsc(d.tekst||"")+'</td></tr>'; }).join("")+'</tbody></table></details>';
+}
+function czatKontakt(id){ return (czatUI.kontakty||[]).filter(function(k){ return k.id===id; })[0]; }
+function czatKontaktOkno(id){
+  var k = czatKontakt(id); if(!k) return;
+  var konto = czatKontoKontaktu(k), strona = konto.idStronyFb || konto.id, pola = Object.keys(k.pola||{});
+  var hist = (k.historia||[]).slice(-12).reverse();
+  var pauza = k.pauzaDo && k.pauzaDo > new Date().toISOString();
+  czatModal('<h3>'+czatEsc(k.imie||"(bez imienia)")+'</h3>'+
+    '<div class="cz-szary">'+(k.kanal==="ig"?"Instagram":"Messenger")+' · '+czatEsc(konto.nazwa||konto.id||"")+' · klient: '+czatEsc(k.klient||"")+'</div>'+
+    '<div style="margin:10px 0">'+czatStatusKontaktu(k)+'</div>'+
+    '<label>Tagi</label><div>'+((k.tagi||[]).map(function(t){ return '<span class="cz-chip">'+czatEsc(t)+'</span>'; }).join(" ") || '<span class="cz-szary">brak</span>')+'</div>'+
+    '<label>Odpowiedzi (pola)</label>'+(pola.length ? '<table class="cz-lista"><tbody>'+pola.map(function(p){ return '<tr><td class="cz-szary">'+czatEsc(p)+'</td><td>'+czatEsc(k.pola[p])+'</td></tr>'; }).join("")+'</tbody></table>' : '<div class="cz-szary">brak</div>')+
+    '<label>Historia (ostatnie kroki)</label>'+(hist.length ? '<table class="cz-lista"><tbody>'+hist.map(function(x){
+      return '<tr><td class="cz-szary" style="white-space:nowrap">'+czatEsc(leadyFmtTime(x.czas))+'</td><td>'+czatEsc(czatNazwaAuto(x.auto))+'</td><td>'+czatEsc(czatNazwaKroku(x.auto, x.krok))+'</td></tr>'; }).join("")+'</tbody></table>' : '<div class="cz-szary">brak</div>')+
+    '<div class="cz-uwaga">Odpisujesz w skrzynce Meta Business Suite – bot sam milknie na 24 h, gdy odpiszesz ręcznie.</div>'+
+    '<div class="cz-modal-stopka cz-zawijaj">'+
+      (strona ? '<a class="btn small secondary" target="_blank" rel="noopener" href="https://business.facebook.com/latest/inbox/all?asset_id='+encodeURIComponent(strona)+'">Otwórz skrzynkę ↗</a>' : '')+
+      '<button class="btn small secondary cz-czerwony" onclick="czatKontaktUsun(\''+czatEsc(k.id)+'\')">Usuń kontakt</button>'+
+      (pauza || k.czeka ? '<button class="btn small secondary" onclick="czatKontaktZmien(\''+czatEsc(k.id)+'\',{pauzaDo:null,czeka:null},\'Bot wznowiony\')">Wznów bota</button>' : '')+
+      (k.doPrzejecia ? '<button class="btn small" onclick="czatKontaktZmien(\''+czatEsc(k.id)+'\',{doPrzejecia:false},\'Oznaczono jako obsłużone\')">✓ Obsłużone</button>' : '')+
+      '<button class="btn small secondary" onclick="czatZamknijModal()">Zamknij</button></div>', true);
+}
+function czatKontaktZmien(id, zmiana, info){
+  window.czatAktualizujDoc("czat_kontakty", id, zmiana).then(function(){
+    var k = czatKontakt(id); if(k) Object.assign(k, zmiana);
+    czatUI.msg = info; czatZamknijModal(); renderAll();
+  }).catch(function(e){ window.alert(czatBladZapisu(e)); });
+}
+function czatKontaktUsun(id){
+  var k = czatKontakt(id);
+  if(!window.confirm("Usunąć kontakt „"+((k&&k.imie)||id)+"”?\nZnikną jego tagi i odpowiedzi. Gdy napisze znowu, bot potraktuje go jak nową osobę.")) return;
+  window.czatUsunDoc("czat_kontakty", id).then(function(){
+    czatUI.kontakty = czatUI.kontakty.filter(function(x){ return x.id!==id; });
+    czatUI.msg = "Usunięto kontakt"; czatZamknijModal(); renderAll();
+  }).catch(function(e){ window.alert(czatBladZapisu(e)); });
 }
 
 </script>
@@ -20078,6 +20214,8 @@ window.leadyTerazFn = httpsCallable(functionsInstance, "leadyTeraz", {timeout: 3
 window.czatPobierz = function(kol){ return getDocs(collection(db, kol)).then(function(sn){ var l = []; sn.forEach(function(d){ l.push(Object.assign({}, d.data(), {id:d.id})); }); return l; }); };
 window.czatZapiszDoc = function(kol, id, dane){ return setDoc(doc(db, kol, id), dane); };
 window.czatUsunDoc = function(kol, id){ var b = writeBatch(db); b.delete(doc(db, kol, id)); return b.commit(); };
+window.czatAktualizujDoc = function(kol, id, dane){ return setDoc(doc(db, kol, id), dane, {merge: true}); };
+window.czatPobierzOstatnie = function(kol, pole, n){ return import("https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js").then(function(m){ return getDocs(m.query(collection(db, kol), m.orderBy(pole, "desc"), m.limit(n))); }).then(function(sn){ var l = []; sn.forEach(function(d){ l.push(Object.assign({}, d.data(), {id:d.id})); }); return l; }); };
 // CZAT-MOST END
 
 var gate = document.getElementById("authGate");
