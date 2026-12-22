@@ -17567,7 +17567,7 @@ function renderAutomatyzacje(el){
   setTopActions("");
   var sub = leadyUI.sub;
   var html = '<div class="tabsw"><button class="'+(sub==="leady"?"active":"")+'" onclick="leadyUI.sub=\'leady\';renderAll()">Leady</button>'+
-    '<button class="'+(sub==="czat"?"active":"")+'" onclick="leadyUI.sub=\'czat\';renderAll()">Czat (ManyChat)</button></div>';
+    '<button class="'+(sub==="czat"?"active":"")+'" onclick="leadyUI.sub=\'czat\';renderAll()">Wiadomości</button></div>';
   if(sub==="leady") html += leadyRenderLeady();
   if(sub==="czat") html += (window.czatRender ? czatRender() : '<div class="card">Ładowanie…</div>');
   el.innerHTML = html;
@@ -18134,6 +18134,10 @@ if(typeof currentTab!=="undefined" && currentTab==="automatyzacje") renderAll();
 .cz-filtry{display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:flex-end}
 .cz-filtry .cz-check{white-space:nowrap}
 .cz-modal-stopka a.btn{text-decoration:none}
+.cz-t-losowo .cz-ikona{background:#b07ad0}
+.cz-t-przejdz .cz-ikona{background:#6f8fd8}
+.cz-dodaj{flex-wrap:wrap; max-width:calc(100% - 24px)}
+.cz-ile{font-size:12px; color:var(--muted-light); white-space:nowrap}
 
 </style>
 <script>
@@ -18165,7 +18169,9 @@ if(typeof currentTab!=="undefined" && currentTab==="automatyzacje") renderAll();
 //     k3: { typ: "akcje", tagi: ["t"], usunTagi: [], pola: { zrodlo: "ig" }, powiadom: "tekst dla Damiana", przypisz: true, wstrzymajGodz: 24, dalej: "k4" },
 //     k4: { typ: "warunek", jesli: { tag: "t" } | { brakTagow: ["a","b"] } | { pole: "miasto", rowne: "Poznań" } | { pole: "sale", zawiera: "1" } | { kanal: "ig" }, tak: "k5", nie: "k6" },
 //     k5: { typ: "opoznienie", minut: 60, dalej: "k6" },
-//     k6: { typ: "koniec" }
+//     k6: { typ: "koniec" },
+//     k7: { typ: "losowo", warianty: [{ id: "v1", nazwa: "A", procent: 50, dalej: "k1" }, { id: "v2", nazwa: "B", procent: 50, dalej: "k2" }] }, // test A/B
+//     k8: { typ: "przejdz", auto: "<id innej automatyzacji>" }   // uruchamia inną automatyzację tego klienta od jej startu
 //   }
 // }
 //
@@ -18180,9 +18186,13 @@ if(typeof currentTab!=="undefined" && currentTab==="automatyzacje") renderAll();
 // AKCJE: { typ: "wyslij", tekst, przyciski?: [{ tytul, payload }], odpowiedzi?: [..] } | { typ: "wyslij", obraz }
 //        { typ: "odpowiedz_publicznie", komentarzId, tekst } | { typ: "odpowiedz_prywatnie", komentarzId, tekst, przyciski? }
 //        { typ: "powiadom", tekst } | { typ: "przypisz" } | { typ: "zaplanuj", auto, krok, minut }
+//        { typ: "wariant", auto, krok, i, wid }   – który wariant testu A/B wylosowano (wid = stałe id wariantu, do statystyk)
+// Losowanie: zd.los (0–1) zamiast Math.random – tylko w testach.
 
 const MAX_KROKOW = 50; // ochrona przed pętlą w źle ułożonej automatyzacji
 const OKNO_24H_MS = 24 * 3600 * 1000;
+// Kontekst bieżącego przetwarzania (silnik działa synchronicznie): wszystkie automatyzacje klienta i losowanie.
+let biezace = { automatyzacje: [], los: Math.random };
 
 function normalizuj(t) {
   return String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ł/g, "l")
@@ -18285,6 +18295,23 @@ function uruchom(auto, krokId, stan, akcje, czas, kontekst = {}) {
       akcje.push({ typ: "zaplanuj", auto: auto.id, krok: k.dalej, minut: k.minut || 1 });
       stan.czeka = null; return;
     }
+    if (k.typ === "losowo") {
+      const w = k.warianty || [], suma = w.reduce((s, x) => s + Math.max(0, +x.procent || 0), 0);
+      if (!w.length || !suma) { id = null; continue; }
+      let r = biezace.los() * suma, i = 0;
+      while (i < w.length - 1 && r >= Math.max(0, +w[i].procent || 0)) { r -= Math.max(0, +w[i].procent || 0); i++; }
+      stan.historia[stan.historia.length - 1].wariant = i;
+      akcje.push({ typ: "wariant", auto: auto.id, krok: id, i, wid: w[i].id || String(i) });
+      id = w[i].dalej; continue;
+    }
+    if (k.typ === "przejdz") {
+      const cel = biezace.automatyzacje.find((a) => a.id === k.auto);
+      if (!cel || cel.aktywna === false || !cel.kroki || !cel.kroki[cel.start]) {
+        akcje.push({ typ: "blad", tekst: `Automatyzacja „${auto.nazwa}”: blok „${k.nazwa || id}” prowadzi do automatyzacji, której nie ma albo jest wyłączona` });
+        break;
+      }
+      auto = cel; id = cel.start; continue;
+    }
     if (k.typ === "koniec") break;
     akcje.push({ typ: "blad", tekst: `Nieznany typ kroku „${k.typ}” (${id})` }); return;
   }
@@ -18371,6 +18398,7 @@ function znajdzWyzwalacz(automatyzacje, zd, stan, opcje = {}) {
  * @returns {{ akcje: object[], stan: object }}
  */
 function przetworz(automatyzacje, stanWe, zd) {
+  biezace = { automatyzacje, los: typeof zd.los === "number" ? () => zd.los : Math.random };
   const stan = nowyStan(stanWe);
   const akcje = [];
   const czas = zd.czas || new Date().toISOString();
@@ -18449,7 +18477,8 @@ function problemy(auto) {
   const kroki = auto.kroki || {};
   const ids = Object.keys(kroki);
   if (!kroki[auto.start]) blad(`Brak kroku startowego „${auto.start || ""}” – podłącz pierwszy blok do wyzwalaczy`);
-  const odwolania = (k) => [k.dalej, k.inaczej, k.tak, k.nie, k.poWyslaniu, ...((k.przyciski || []).map((p) => p.dalej))].filter(Boolean);
+  const odwolania = (k) => [k.dalej, k.inaczej, k.tak, k.nie, k.poWyslaniu, ...((k.przyciski || []).map((p) => p.dalej)),
+    ...((k.typ === "losowo" ? k.warianty || [] : []).map((w) => w.dalej))].filter(Boolean);
   for (const id of ids) {
     const k = kroki[id], n = k.nazwa || id, g = { krok: id };
     for (const r of odwolania(k)) if (!kroki[r]) blad(`${n}: prowadzi do nieistniejącego kroku`, g);
@@ -18470,6 +18499,14 @@ function problemy(auto) {
     if (k.typ === "opoznienie" && !k.dalej) uwaga(`${n}: po opóźnieniu nic się nie dzieje`, g);
     if (k.typ === "akcje" && !(k.tagi || []).length && !(k.usunTagi || []).length && !Object.keys(k.pola || {}).length && !k.powiadom && !k.przypisz && !k.wstrzymajGodz)
       uwaga(`${n}: blok nic nie robi – wybierz akcję`, g);
+    if (k.typ === "losowo") {
+      const w = k.warianty || [], suma = w.reduce((s, x) => s + (+x.procent || 0), 0);
+      if (w.length < 2) blad(`${n}: test A/B potrzebuje co najmniej 2 wariantów`, g);
+      else if (suma !== 100) blad(`${n}: procenty wariantów muszą dać razem 100 (teraz ${suma})`, g);
+      if (w.some((x) => !x.dalej)) uwaga(`${n}: wariant bez następnego kroku – rozmowa się na nim skończy`, g);
+    }
+    if (k.typ === "przejdz" && !k.auto) blad(`${n}: wybierz automatyzację, do której przejść`, g);
+    if (k.typ === "przejdz" && k.auto === auto.id) blad(`${n}: nie może przejść do tej samej automatyzacji`, g);
   }
   // Bloki, do których nie da się dojść od startu.
   const osiagalne = new Set(), kolejka = [auto.start];
@@ -18477,7 +18514,7 @@ function problemy(auto) {
   for (const id of ids) if (!osiagalne.has(id)) uwaga(`${kroki[id].nazwa || id}: blok niepodłączony – nikt do niego nie trafi`, { krok: id });
 
   const wyzw = auto.wyzwalacze || [];
-  if (!wyzw.length) blad("Brak wyzwalacza – dodaj, kiedy automatyzacja ma się uruchamiać");
+  if (!wyzw.length) uwaga("Brak wyzwalacza – uruchomi się tylko z bloku „Przejdź do automatyzacji” w innej automatyzacji");
   const kanaly = auto.kanaly || ["fb", "ig"];
   if (!kanaly.length) blad("Nie wybrano kanału (Messenger / Instagram)");
   wyzw.forEach((w, i) => {
@@ -18517,7 +18554,9 @@ var CZAT_KROKI = {
   pytanie:{nazwa:"Pytanie", ikona:"?", opis:"Czeka na odpowiedź i zapisuje ją w polu"},
   akcje:{nazwa:"Akcje", ikona:"⚡", opis:"Tagi, pola, powiadomienie, przejęcie rozmowy"},
   warunek:{nazwa:"Warunek", ikona:"⑂", opis:"Rozgałęzienie: tak / nie"},
-  opoznienie:{nazwa:"Opóźnienie", ikona:"⏱", opis:"Poczekaj, potem idź dalej"}
+  opoznienie:{nazwa:"Opóźnienie", ikona:"⏱", opis:"Poczekaj, potem idź dalej"},
+  losowo:{nazwa:"Test A/B", ikona:"🎲", opis:"Losowo kieruje do jednej z wersji (np. 50/50) – sprawdzisz, która działa lepiej"},
+  przejdz:{nazwa:"Przejdź do automatyzacji", ikona:"↪", opis:"Uruchamia inną automatyzację tego klienta od początku"}
 };
 var CZAT_WYZW = {
   slowo:{nazwa:"Słowo w wiadomości", ikona:"💬", opis:"Ktoś pisze w wiadomości prywatnej słowo, np. „cena” albo „zapisy”."},
@@ -18668,7 +18707,8 @@ function czatRenderLista(){
       return '<tr class="cz-wiersz">'+
         '<td><label class="cz-switch" title="Włącz / wyłącz"><input type="checkbox" '+(a.aktywna?'checked':'')+' onchange="czatPrzelaczZListy(\''+czatEsc(a.id)+'\',this.checked,this)"><span></span></label></td>'+
         '<td'+otworz+'><b>'+czatEsc(a.nazwa)+'</b>'+(a.wyzwalacze||[]).map(function(w){
-          return '<div class="cz-wyzw">'+((CZAT_WYZW[w.typ]||{}).ikona||"")+' '+czatEsc(czatOpisWyzw(w))+'</div>'; }).join("")+'</td>'+
+          return '<div class="cz-wyzw">'+((CZAT_WYZW[w.typ]||{}).ikona||"")+' '+czatEsc(czatOpisWyzw(w))+'</div>'; }).join("")+
+          ((a.wyzwalacze||[]).length ? '' : '<div class="cz-wyzw">↪ bez wyzwalacza – uruchamiana z bloku „Przejdź do automatyzacji”</div>')+'</td>'+
         '<td'+otworz+'>'+czatEsc(a.klient||"MediaDGtal")+'</td>'+
         '<td'+otworz+'>'+(a.kanaly||[]).map(function(k){ return k==="fb"?"Messenger":"Instagram"; }).join(", ")+'</td>'+
         '<td'+otworz+'>'+(function(st){ return st ? '<b>'+st.razem+'</b><div class="cz-szary">7 dni: '+st.tydzien+'</div>' : '<span class="cz-szary">0</span>'; })(czatStat(a.id))+'</td>'+
@@ -18839,6 +18879,8 @@ function czatWyjscia(k){
   var w = [];
   (k.przyciski||[]).forEach(function(p, i){ w.push({klucz:"p"+i, etykieta:p.tytul||"(przycisk)", link:p.url!=null, url:p.url, cel:p.url!=null ? null : p.dalej}); });
   if(k.typ==="warunek"){ w.push({klucz:"tak", etykieta:"Tak", cel:k.tak}); w.push({klucz:"nie", etykieta:"Nie", cel:k.nie}); return w; }
+  if(k.typ==="losowo"){ (k.warianty||[]).forEach(function(v, i){ w.push({klucz:"v"+i, etykieta:(v.nazwa||String.fromCharCode(65+i))+" · "+(+v.procent||0)+"%", cel:v.dalej, dalej:true}); }); return w; }
+  if(k.typ==="przejdz") return w;
   if(k.typ==="wiadomosc" && czatMaKlik(k)){
     w.push({klucz:"inaczej", etykieta:"Napisze coś innego", cel:k.inaczej, dalej:true});
     w.push({klucz:"next", etykieta:"Od razu po wysłaniu", cel:k.poWyslaniu, dalej:true});
@@ -18853,6 +18895,7 @@ function czatUstawWyjscie(blok, klucz, cel){
   if(blok==="_start"){ czatUI.auto.start = cel || ""; return; }
   var k = czatUI.auto.kroki[blok];
   if(klucz.charAt(0)==="p"){ var p = k.przyciski[+klucz.slice(1)]; if(p){ if(cel) p.dalej = cel; else delete p.dalej; } return; }
+  if(klucz.charAt(0)==="v"){ var v = (k.warianty||[])[+klucz.slice(1)]; if(v){ if(cel) v.dalej = cel; else delete v.dalej; } return; }
   var pole = klucz==="tak" ? "tak" : klucz==="nie" ? "nie" : klucz==="inaczej" ? "inaczej" :
     (k.typ==="wiadomosc" && czatMaKlik(k)) ? "poWyslaniu" : "dalej";
   if(cel) k[pole] = cel; else delete k[pole];
@@ -18864,7 +18907,7 @@ function czatWysokoscBloku(a, id){
   var el = document.querySelector('#czSwiat .cz-blok[data-id="'+CSS.escape(id)+'"]');
   if(el && el.offsetHeight) return el.offsetHeight;
   var k = a.kroki[id] || {}, prz = (k.przyciski||[]).length;
-  return 110 + prz*24 + Math.ceil(String(k.tekst||"").length/34)*17 + (k.typ==="pytanie"?34:0) + (k.typ==="akcje"?60:0) + (prz?44:0);
+  return 110 + prz*24 + Math.ceil(String(k.tekst||"").length/34)*17 + (k.typ==="pytanie"?34:0) + (k.typ==="akcje"?60:0) + (prz?44:0) + ((k.warianty||[]).length*24);
 }
 function czatUzupelnijUklad(a){
   a.uklad = a.uklad || {};
@@ -18974,6 +19017,14 @@ function czatHtmlBloku(id){
   if(k.typ==="opoznienie"){
     var m = k.minut||1;
     s += '<div class="cz-tresc" data-akcja="tekst">Poczekaj '+(m%60===0 && m>=60 ? (m/60)+' h' : m+' min')+'</div>';
+  }
+  if(k.typ==="losowo"){
+    var ile = czatWariantyStat(id);
+    s += '<div class="cz-tresc" data-akcja="tekst">Losowo, według procentów'+(ile ? '<br><small>wylosowano: '+(k.warianty||[]).map(function(v, i){ return czatEsc(v.nazwa||String.fromCharCode(65+i))+' '+(ile[v.id||i]||0)+'×'; }).join(", ")+'</small>' : '')+'</div>';
+  }
+  if(k.typ==="przejdz"){
+    var cel = czatAutoPoId(k.auto);
+    s += '<div class="cz-tresc'+(k.auto?'':' cz-puste')+'" data-akcja="tekst">'+(k.auto ? '↪ Uruchom „'+czatEsc(cel ? cel.nazwa : "(usunięta automatyzacja)")+'”' : 'Kliknij, żeby wybrać automatyzację…')+'</div>';
   }
   var wyj = czatWyjscia(k).map(function(o){
     var et = o.dalej ? '<span class="cz-wyj-et">'+czatEsc(o.etykieta)+'</span>' :
@@ -19134,7 +19185,9 @@ function czatPokazPlus(blok, wyj, portEl, pozSwiat, ev){
     var b = e.target.closest("[data-typ]"); if(!b) return;
     czatZamknijPlus(); czatDodajPo(blok, wyj, b.getAttribute("data-typ"), pozSwiat);
   });
+  m.style.maxHeight = (r.height-16)+"px"; m.style.overflowY = "auto";
   pl.appendChild(m);
+  m.style.top = Math.max(8, Math.min(y, r.height - m.offsetHeight - 8))+"px"; // całe menu mieści się na planszy
   var sel = m.querySelector("#czPlusIst");
   if(sel) sel.addEventListener("change", function(){ if(!sel.value) return; var v = sel.value; czatZamknijPlus(); czatZapamietaj(); czatUstawWyjscie(blok, wyj, v); czatZmieniono(); czatOdswiezEdytor(); });
 }
@@ -19172,6 +19225,8 @@ function czatNowyKrok(typ){
   if(typ==="pytanie"){ k.tekst = ""; k.pole = ""; }
   if(typ==="warunek") k.jesli = {tag:""};
   if(typ==="opoznienie") k.minut = 60;
+  if(typ==="losowo") k.warianty = [{id:"v1", nazwa:"A", procent:50}, {id:"v2", nazwa:"B", procent:50}];
+  if(typ==="przejdz") k.auto = "";
   return k;
 }
 function czatDodajBlok(typ){
@@ -19219,6 +19274,7 @@ function czatUsunBlok(id){
     var b = a.kroki[k];
     ["dalej","poWyslaniu","inaczej","tak","nie"].forEach(function(p){ if(b[p]===id) delete b[p]; });
     (b.przyciski||[]).forEach(function(p){ if(p.dalej===id) delete p.dalej; });
+    (b.warianty||[]).forEach(function(v){ if(v.dalej===id) delete v.dalej; });
   });
   if(a.start===id) a.start = "";
   czatUI.wybrany = null; czatUI.msg = "Usunięto blok (Ctrl+Z cofa)"; czatZmieniono(); czatOdswiezEdytor();
@@ -19444,6 +19500,8 @@ function czatRenderPanel(){
   }
   if(k.typ==="akcje") h += czatPanelAkcji(k, id);
   if(k.typ==="warunek") h += czatPanelWarunku(k, id);
+  if(k.typ==="losowo") h += czatPanelLosowo(k, id);
+  if(k.typ==="przejdz") h += czatPanelPrzejdz(k, id);
   if(k.typ==="opoznienie"){
     var godz = (k.minut||0) >= 60 && k.minut % 60 === 0;
     h += '<label>Poczekaj</label><div class="cz-rzad"><input type="text" inputmode="numeric" id="czP-ile" value="'+(godz?k.minut/60:(k.minut||1))+'" onfocus="czatZapamietaj()" oninput="czatOpoznienie()">'+
@@ -19522,6 +19580,67 @@ function czatPanelWarunku(k, id){
   h += czatPole("Jeśli TAK →", '<select onchange="czatZapamietaj();czatEdytuj(\'tak\',this.value)">'+czatOpcjeCelu(k.tak, id)+'</select>');
   h += czatPole("Jeśli NIE →", '<select onchange="czatZapamietaj();czatEdytuj(\'nie\',this.value)">'+czatOpcjeCelu(k.nie, id)+'</select>');
   return h;
+}
+function czatPanelLosowo(k, id){
+  var ile = czatWariantyStat(id), suma = (k.warianty||[]).reduce(function(s, v){ return s + (+v.procent||0); }, 0);
+  var h = '<label>Warianty</label>';
+  (k.warianty||[]).forEach(function(v, i){
+    h += '<div class="cz-przycisk-ed"><div class="cz-rzad">'+
+      '<input type="text" value="'+czatEsc(v.nazwa||"")+'" maxlength="20" placeholder="Nazwa, np. A" style="flex:0 0 90px" onfocus="czatZapamietaj()" oninput="czatWariant('+i+',\'nazwa\',this.value)">'+
+      '<input type="text" inputmode="numeric" value="'+czatEsc(v.procent!=null?v.procent:"")+'" style="flex:0 0 56px" aria-label="Procent" onfocus="czatZapamietaj()" oninput="czatWariant('+i+',\'procent\',parseInt(this.value,10)||0)"><span>%</span>'+
+      (ile ? '<span class="cz-ile" title="Ile razy wylosowano">'+(ile[v.id||i]||0)+'×</span>' : '')+
+      '<button class="cz-x" title="Usuń wariant" onclick="czatUsunWariant('+i+')" '+((k.warianty||[]).length>2?'':'disabled')+'>✕</button></div>'+
+      '<div class="cz-rzad"><span style="flex:0 0 auto">→</span><select onchange="czatZapamietaj();czatWariant('+i+',\'dalej\',this.value,true)">'+czatOpcjeCelu(v.dalej, id)+'</select></div></div>';
+  });
+  h += '<div class="cz-rzad cz-zawijaj">'+((k.warianty||[]).length<6 ? '<button class="btn small secondary" onclick="czatDodajWariant()">+ Wariant</button>' : '')+
+    '<button class="btn small secondary" onclick="czatRowneProcenty()">Rozłóż po równo</button></div>';
+  h += '<div class="cz-uwaga"><span id="czLosSuma">'+czatTekstSumy(suma)+'</span>. Każda osoba trafia losowo do jednego wariantu. Liczby „×” pokazują, ile razy wylosowano wariant (gdy bot działa na żywo).</div>';
+  return h;
+}
+function czatTekstSumy(suma){ return suma===100 ? 'Razem 100% ✓' : '⛔ Razem '+suma+'% – musi być 100%'; }
+function czatWariant(i, pole, wart, odswiezPanel){
+  var k = czatK(), v = k.warianty[i]; if(!v) return;
+  if(wart==="" && pole==="dalej") delete v.dalej; else v[pole] = wart;
+  czatZmieniono(); czatRysujPlansze(); czatOdswiezPasek();
+  if(odswiezPanel) return czatOdswiezPanel();
+  var el = document.getElementById("czLosSuma");
+  if(el) el.textContent = czatTekstSumy(k.warianty.reduce(function(a, x){ return a + (+x.procent||0); }, 0));
+}
+function czatDodajWariant(){
+  czatZapamietaj(); var k = czatK(), n = 1; while(k.warianty.some(function(v){ return v.id==="v"+n; })) n++;
+  k.warianty.push({id:"v"+n, nazwa:String.fromCharCode(65+k.warianty.length), procent:0});
+  czatRowneProcenty(true);
+}
+function czatUsunWariant(i){ czatZapamietaj(); var k = czatK(); if(k.warianty.length<=2) return; k.warianty.splice(i, 1); czatZmieniono(); czatOdswiezEdytor(); }
+function czatRowneProcenty(bezZapamietania){
+  if(!bezZapamietania) czatZapamietaj();
+  var w = czatK().warianty, n = w.length, b = Math.floor(100/n);
+  w.forEach(function(v, i){ v.procent = b + (i < 100 - b*n ? 1 : 0); });
+  czatZmieniono(); czatOdswiezEdytor();
+}
+function czatWariantyStat(id){
+  var st = czatUI.auto && czatUI.dane && czatUI.dane.stat && czatUI.dane.stat.filter(function(x){ return x.id===czatUI.auto.id; })[0];
+  if(!st || !st.warianty) return null;
+  var w = {}, jest = false;
+  Object.keys(st.warianty).forEach(function(kl){ var m = kl.match(/^(.*)_([^_]+)$/); if(m && m[1]===id){ w[m[2]] = st.warianty[kl]; jest = true; } });
+  return jest ? w : null;
+}
+function czatAutoPoId(aid){ return ((czatUI.dane && czatUI.dane.auto) || []).filter(function(x){ return x.id===aid; })[0]; }
+function czatPanelPrzejdz(k, id){
+  var a = czatUI.auto, lista = ((czatUI.dane && czatUI.dane.auto) || []).filter(function(x){ return x.id!==a.id && (x.klient||"MediaDGtal")===(a.klient||"MediaDGtal"); });
+  var cel = czatAutoPoId(k.auto);
+  var h = czatPole("Uruchom automatyzację", '<select onchange="czatZapamietaj();czatEdytuj(\'auto\',this.value);czatOdswiezPanel()"><option value="">— wybierz —</option>'+lista.map(function(x){
+    return '<option value="'+czatEsc(x.id)+'"'+(x.id===k.auto?' selected':'')+'>'+czatEsc(x.nazwa||x.id)+(x.aktywna?'':' (wyłączona)')+'</option>'; }).join("")+'</select>',
+    lista.length ? 'Tylko automatyzacje klienta „'+czatEsc(a.klient||"MediaDGtal")+'”. Rozmowa przechodzi do jej pierwszego kroku i tam się kończy albo czeka.' : 'Ten klient nie ma innych zapisanych automatyzacji. Najpierw zapisz tę, do której chcesz przejść.');
+  if(k.auto && !cel) h += '<div class="cz-p-blad">⛔ Tej automatyzacji już nie ma – wybierz inną.</div>';
+  else if(cel && !cel.aktywna) h += '<div class="cz-p-uwaga">⚠️ „'+czatEsc(cel.nazwa)+'” jest wyłączona – bot na niej się zatrzyma. Włącz ją na liście.</div>';
+  if(cel) h += '<button class="btn small secondary" onclick="czatOtworzInna(\''+czatEsc(cel.id)+'\')">Otwórz „'+czatEsc(cel.nazwa)+'” ↗</button>';
+  return h;
+}
+function czatOtworzInna(aid){
+  if(czatUI.zmiany && !confirm("Masz niezapisane zmiany. Przejść bez zapisywania?")) return;
+  var x = czatAutoPoId(aid); if(!x) return;
+  czatUI.zmiany = false; czatOtworz(aid);
 }
 function czatK(){ return czatUI.auto.kroki[czatUI.wybrany]; }
 function czatEdytuj(pole, wart){
@@ -19602,7 +19721,8 @@ function czatTestStart(){
 }
 function czatTestZdarzenie(zd){
   var t = czatUI.test; t.czas += 60000;
-  var r = window.CzatSilnik.przetworz([Object.assign({}, czatUI.auto, {aktywna:true})], t.stan, Object.assign({czas:new Date(t.czas).toISOString()}, zd));
+  var a0 = czatUI.auto, inne = ((czatUI.dane && czatUI.dane.auto) || []).filter(function(x){ return x.id!==a0.id && (x.klient||"MediaDGtal")===(a0.klient||"MediaDGtal"); });
+  var r = window.CzatSilnik.przetworz([Object.assign({}, a0, {aktywna:true})].concat(inne), t.stan, Object.assign({czas:new Date(t.czas).toISOString()}, zd));
   t.stan = r.stan;
   var nowe = [];
   r.akcje.forEach(function(a){
@@ -19616,6 +19736,7 @@ function czatTestZdarzenie(zd){
     else if(a.typ==="odpowiedz_publicznie") t.rozmowa.push({k:"sys", t:"💬 Odpowiedź pod komentarzem: "+a.tekst});
     else if(a.typ==="przypisz") t.rozmowa.push({k:"sys", t:"👤 Rozmowa oznaczona do przejęcia"});
     else if(a.typ==="zaplanuj") t.rozmowa.push({k:"sys", t:"⏱ Dalszy ciąg za "+a.minut+" min", dalej:{auto:a.auto, krok:a.krok, minut:a.minut}});
+    else if(a.typ==="wariant"){ var kw = (czatAutoPoId(a.auto)||czatUI.auto).kroki[a.krok], vw = kw && kw.warianty && kw.warianty[a.i]; t.rozmowa.push({k:"sys", t:"🎲 Wylosowano wariant "+(vw ? (vw.nazwa||String.fromCharCode(65+a.i)) : a.i+1)}); }
     else if(a.typ==="blad" || a.typ==="pominieto") t.rozmowa.push({k:"sys", t:"⚠️ "+a.tekst});
   });
   if(!r.akcje.length) t.rozmowa.push({k:"sys", t:"(bot nic nie odpowiedział – żaden wyzwalacz nie pasuje albo bot jest wyciszony)"});
