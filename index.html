@@ -2919,13 +2919,48 @@ function renderAll(){
   // kursor z pola, w którym Damian właśnie pisał, i kasowało niezapisany jeszcze tekst.
   // Zapamiętaj aktywne pole i przywróć je (z treścią i pozycją kursora) po przerysowaniu.
   var kept = renderAllCaptureFocus(el);
+  zapamietajNiezapisane(el);
   el.innerHTML = "";
   RENDERERS[currentTab](el);
+  przywrocNiezapisane(el);
   Object.keys(keptScroll).forEach(function(k){
     var box = el.querySelector('[data-scroll-key="'+k+'"]');
     if(box) box.scrollTop = keptScroll[k];
   });
   if(kept) renderAllRestoreFocus(el, kept);
+}
+// 2026-12-23 — formularze z przyciskiem „Zapisz” wprost na stronie (Posty → Szkic): odświeżenie w tle, otwarcie innego
+// szkicu albo innej zakładki kasowało wszystko, co wpisane, a jeszcze niezapisane. Pola w ramce data-zachowaj="klucz"
+// pamiętamy do chwili zapisania (zapomnijNiezapisane) lub przeładowania strony.
+var niezapisanePola = {};
+function poleZmienione(f){
+  if(f.tagName==="SELECT"){
+    var domyslna = Array.prototype.filter.call(f.options, function(o){ return o.defaultSelected; })[0] || f.options[0];
+    return !!domyslna && f.value!==domyslna.value;
+  }
+  return f.value!==f.defaultValue.replace(/\r\n?/g, "\n");
+}
+function zapamietajNiezapisane(root){
+  root.querySelectorAll("[data-zachowaj]").forEach(function(box){
+    var pola = {}, klucz = box.getAttribute("data-zachowaj");
+    box.querySelectorAll("input[id], textarea[id], select[id]").forEach(function(f){ if(poleZmienione(f)) pola[f.id] = f.value; });
+    if(Object.keys(pola).length) niezapisanePola[klucz] = pola; else delete niezapisanePola[klucz];
+  });
+}
+function przywrocNiezapisane(root){
+  root.querySelectorAll("[data-zachowaj]").forEach(function(box){
+    var pola = niezapisanePola[box.getAttribute("data-zachowaj")] || {};
+    Object.keys(pola).forEach(function(id){
+      var f = document.getElementById(id);
+      if(!f || !box.contains(f)) return;
+      f.value = pola[id];
+      if(f.oninput) f.oninput(); // np. podgląd zdjęć
+    });
+  });
+}
+function zapomnijNiezapisane(klucz){
+  delete niezapisanePola[klucz];
+  document.querySelectorAll("[data-zachowaj]").forEach(function(box){ if(box.getAttribute("data-zachowaj")===klucz) box.removeAttribute("data-zachowaj"); });
 }
 function renderAllFieldKey(f){
   return f.tagName+"|"+(f.id||"")+"|"+(f.getAttribute("onchange")||"")+"|"+(f.getAttribute("oninput")||"")+"|"+(f.getAttribute("placeholder")||"");
@@ -3006,7 +3041,7 @@ function renderDashboard(el){
   var gcalConnected = !!(window.__gcalToken && gcalCalendars);
   if(gcalConnected) ensureGCalDashboardEvents();
   var gcalLoadingDash = gcalConnected && !gcalDashboardCache;
-  var eventsSource = gcalConnected && gcalDashboardCache ? gcalDashboardCache.events : state.events;
+  var eventsSource = gcalConnected && gcalDashboardCache ? gcalDashboardCache.events.concat(state.events.filter(function(e){ return e.date>=today; })) : state.events;
   var todayEvents = eventsSource.filter(function(e){ return e.date === today; });
   var weekEvents = eventsSource.filter(function(e){ return weekDates.indexOf(e.date) !== -1; });
 
@@ -5238,6 +5273,7 @@ function saveSzkicBox(){
   var p = state.posts.filter(function(x){return x.id===szkicActiveId;})[0];
   if(!p) return;
   readSzkicFieldsInto(p);
+  zapomnijNiezapisane("szkic:"+p.id);
   save(); renderAll();
 }
 function markSzkicReady(){
@@ -5246,6 +5282,7 @@ function markSzkicReady(){
   readSzkicFieldsInto(p);
   if(!p.date){ alert("Ustaw najpierw planowaną datę publikacji, zanim przeniesiesz do Zaplanowanych."); return; }
   p.stage = "zaplanowany";
+  zapomnijNiezapisane("szkic:"+p.id);
   syncContentCalendarFromPost(p);
   szkicActiveId = null;
   save(); renderAll();
@@ -5262,7 +5299,7 @@ function renderPostySzkic(){
   if(!szkicActiveId && items.length) szkicActiveId = items[0].id;
   var active = items.filter(function(p){return p.id===szkicActiveId;})[0];
 
-  var html = '<div class="card" style="margin-bottom:16px">';
+  var html = '<div class="card" style="margin-bottom:16px"'+(active?' data-zachowaj="szkic:'+active.id+'"':'')+'>';
   html += '<h3 style="margin:0 0 12px">Okienko robocze</h3>';
   if(!active){
     html += '<div class="empty">Brak szkiców. Przenieś pomysł z Bazy klikając "→ Szkic".</div>';
@@ -7887,7 +7924,7 @@ function ensureGCalCalendars(){
   gcalConnectError = null;
   var myGen = ++gcalFetchGen;
   fetch("https://www.googleapis.com/calendar/v3/users/me/calendarList", {headers:{Authorization:"Bearer "+window.__gcalToken}})
-    .then(function(r){ if(r.status===401){ window.__gcalToken=null; throw new Error("401"); } return r.json(); })
+    .then(function(r){ if(r.status===401){ window.__gcalToken=null; throw new Error("401"); } if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
     .then(function(j){
       if(myGen !== gcalFetchGen) return; // ta próba została w międzyczasie zastąpiona nowszą (np. token odświeżony ponownie) — nie nadpisuj już aktualnego stanu spóźnioną odpowiedzią
       gcalCalendars = (j.items||[]).map(function(it){ return {id:it.id, name:it.summary, color:it.backgroundColor||"#8a8390"}; });
@@ -7938,7 +7975,8 @@ function eventDateRange(it){
 function fetchGCalEventsForVisibleMonth(){
   if(!gcalCalendars || !window.__gcalToken) return;
   var key = gcalMonthKey();
-  if(gcalEventsCache[key]){ renderAll(); return; }
+  if(gcalEventsCache[key] && !gcalEventsCache[key].niepelne){ renderAll(); return; }
+  var niepelne = false; // 2026-12-23 — błąd pobierania wyglądał jak pusty miesiąc
   var first = new Date(calYear, calMonth, 1);
   var startOffset = (first.getDay()+6)%7;
   var gridStart = new Date(calYear, calMonth, 1-startOffset);
@@ -7946,7 +7984,7 @@ function fetchGCalEventsForVisibleMonth(){
   var timeMin = gridStart.toISOString(), timeMax = gridEnd.toISOString();
   Promise.all(gcalCalendars.map(function(cal){
     return fetch("https://www.googleapis.com/calendar/v3/calendars/"+encodeURIComponent(cal.id)+"/events?timeMin="+encodeURIComponent(timeMin)+"&timeMax="+encodeURIComponent(timeMax)+"&singleEvents=true&orderBy=startTime", {headers:{Authorization:"Bearer "+window.__gcalToken}})
-      .then(function(r){ if(r.status===401){ window.__gcalToken=null; gcalCalendars=null; throw new Error("401"); } return r.json(); })
+      .then(function(r){ if(r.status===401){ window.__gcalToken=null; gcalCalendars=null; throw new Error("401"); } if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
       .then(function(j){
         var out = [];
         (j.items||[]).forEach(function(it){
@@ -7963,9 +8001,11 @@ function fetchGCalEventsForVisibleMonth(){
           });
         });
         return out;
-      }).catch(function(){ return []; });
+      }).catch(function(){ niepelne = true; return []; });
   })).then(function(results){
-    gcalEventsCache[key] = [].concat.apply([], results);
+    var lista = [].concat.apply([], results);
+    lista.niepelne = niepelne;
+    gcalEventsCache[key] = lista;
     renderAll();
   });
 }
@@ -7980,7 +8020,7 @@ function ensureGCalDashboardEvents(){
   var timeMax = lastDay.toISOString();
   Promise.all(gcalCalendars.map(function(cal){
     return fetch("https://www.googleapis.com/calendar/v3/calendars/"+encodeURIComponent(cal.id)+"/events?timeMin="+encodeURIComponent(timeMin)+"&timeMax="+encodeURIComponent(timeMax)+"&singleEvents=true&orderBy=startTime", {headers:{Authorization:"Bearer "+window.__gcalToken}})
-      .then(function(r){ if(r.status===401){ window.__gcalToken=null; gcalCalendars=null; throw new Error("401"); } return r.json(); })
+      .then(function(r){ if(r.status===401){ window.__gcalToken=null; gcalCalendars=null; throw new Error("401"); } if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
       .then(function(j){
         var out = [];
         (j.items||[]).forEach(function(it){
@@ -8036,7 +8076,8 @@ function renderKalendarzGrid(el){
   if(calMonth===undefined){ calMonth = now.getMonth(); calYear = now.getFullYear(); }
   setTopActions('<button class="btn" onclick="promptAddEvent()">+ Wydarzenie</button>');
 
-  if(window.__gcalToken && !gcalCalendars && !gcalLoading){ ensureGCalCalendars(); }
+  // bez gcalConnectError w warunku nieudane pobranie zapętlało zapytania (błąd → przerysowanie → kolejna próba)
+  if(window.__gcalToken && !gcalCalendars && !gcalLoading && !gcalConnectError){ ensureGCalCalendars(); }
 
   var html = '<div id="cmdbox"><input type="text" id="nlpInput" placeholder=\'np. dodaj spotkanie z Martą 10.07. godz. 12:00, Plaza Poznań, kalendarz "wspólny"\'>'+
     '<button class="btn" onclick="submitNlp()">Dodaj</button></div>';
@@ -8069,6 +8110,9 @@ function renderKalendarzGrid(el){
   var today = todayStr();
   var gcalEvents = gcalCalendars ? (gcalEventsCache[gcalMonthKey()]||null) : null;
   calEventRefs = [];
+  if(gcalEvents && gcalEvents.niepelne){
+    html += '<div class="stub-note">⚠ Nie udało się pobrać wszystkich wydarzeń z Google — ten miesiąc może być niepełny. <a href="#" onclick="fetchGCalEventsForVisibleMonth(); return false;" style="color:var(--accent)">Spróbuj ponownie</a></div>';
+  }
   var isMobile = window.innerWidth <= 860;
 
   if(isMobile){
@@ -8184,6 +8228,9 @@ function renderKalendarzGrid(el){
 function calEventsForDay(dstr, gcalEvents){
   var dayEvents;
   if(gcalEvents!==null){
+    // 2026-12-23 — wydarzenia dodane bez połączenia z Google (są tylko w aplikacji) znikały po połączeniu
+    var lokalne = dstr>=todayStr() ? calEventsForDay(dstr, null) : [];
+    lokalne.forEach(function(e){ e.title = "📌 "+e.title; });
     dayEvents = gcalEvents.filter(function(e){ return e.date===dstr; });
   } else {
     var dwd = (new Date(dstr+"T00:00:00").getDay()+6)%7;
@@ -8193,7 +8240,7 @@ function calEventsForDay(dstr, gcalEvents){
       return false;
     });
   }
-  return dayEvents.map(function(e){
+  return (lokalne||[]).concat(dayEvents.map(function(e){
     if(gcalEvents!==null){
       return {
         color: e.calendarColor, title: e.title, time: e.time, multiDay: e.multiDay,
@@ -8206,7 +8253,7 @@ function calEventsForDay(dstr, gcalEvents){
       color: cal.color, title: e.title, time: e.time,
       ctx: {existing:true, source:"local", id:e.id, title:e.title, date:e.date, time:e.time, calendar:e.calendar}
     };
-  });
+  }));
 }
 function closeEventModal(){
   var m = document.getElementById("eventModal");
@@ -8287,6 +8334,9 @@ function saveEventModal(){
       body.start = {date:date};
       body.end = {date: isoLocal(endExclusive)};
     }
+    if(ctx.existing){ // PATCH scala pola: bez wyczyszczenia drugiego rodzaju daty Google odrzuca zmianę całodniowe ↔ z godziną
+      if(time){ body.start.date = null; body.end.date = null; } else { body.start.dateTime = null; body.end.dateTime = null; }
+    }
     if(isRecur){
       var recurWd = (new Date(date+"T00:00:00").getDay()+6)%7;
       body.recurrence = ["RRULE:FREQ=WEEKLY;BYDAY="+RRULE_BYDAY[recurWd]];
@@ -8363,7 +8413,7 @@ function parseEventCommand(text){
     // „10.01” wpisane w grudniu to styczeń następnego roku, nie mijającego
     if(new Date(todayStr()+"T00:00:00") - new Date(res.date+"T00:00:00") > 60*86400000) res.date = (year+1)+res.date.slice(4);
   }
-  var timeMatch = t.match(/godz\.?\s*(\d{1,2}):(\d{2})/i);
+  var timeMatch = t.match(/(?:godz\.?|(?:^|\s)o)\s*(\d{1,2}):(\d{2})/i);
   if(timeMatch){ res.time = String(timeMatch[1]).padStart(2,"0")+":"+timeMatch[2]; }
   var calSource = gcalCalendars || state.calendars;
   if(gcalCalendars){
@@ -8383,21 +8433,29 @@ function parseEventCommand(text){
   var titleParts = ["Spotkanie"];
   if(withMatch){ titleParts.push("z "+withMatch[1]); }
   res.title = titleParts.join(" ");
+  // 2026-12-23 — „dodaj dentysta 10.01” zapisywało się jako samo „Spotkanie”: bez „z Kimś” tytułem jest wpisana treść
+  if(!withMatch){
+    var tresc = t.replace(/kalendarz\s+"[^"]*"/i, "").replace(locMatch ? ","+locMatch[0].slice(1).replace(/,\s*kalendarz$/, "") : "", "")
+      .replace(dateMatch ? dateMatch[0] : "", "").replace(timeMatch ? timeMatch[0] : "", "")
+      .replace(/^\s*dodaj\s+/i, "").replace(/[\s,]+/g, " ").trim();
+    if(tresc) res.title = tresc.charAt(0).toUpperCase()+tresc.slice(1);
+  }
   return res;
 }
 function insertGCalEvent(parsed){
   var cal = gcalCalendars.filter(function(c){ return c.name===parsed.calendar; })[0] || gcalCalendars[0];
   var body;
+  var nastepnyDzien = new Date(parsed.date+"T00:00:00"); nastepnyDzien.setDate(nastepnyDzien.getDate()+1);
   if(parsed.time){
     var parts = parsed.time.split(":");
     var endH = (parseInt(parts[0],10)+1)%24;
     var endTime = String(endH).padStart(2,"0")+":"+parts[1];
     body = {summary:parsed.title, location:parsed.location||undefined,
       start:{dateTime:parsed.date+"T"+parsed.time+":00", timeZone:"Europe/Warsaw"},
-      end:{dateTime:parsed.date+"T"+endTime+":00", timeZone:"Europe/Warsaw"}};
+      end:{dateTime:(endH===0 ? isoLocal(nastepnyDzien) : parsed.date)+"T"+endTime+":00", timeZone:"Europe/Warsaw"}};
   } else {
     body = {summary:parsed.title, location:parsed.location||undefined,
-      start:{date:parsed.date}, end:{date:parsed.date}};
+      start:{date:parsed.date}, end:{date:isoLocal(nastepnyDzien)}};
   }
   fetch("https://www.googleapis.com/calendar/v3/calendars/"+encodeURIComponent(cal.id)+"/events", {
     method:"POST",
@@ -8434,7 +8492,10 @@ function submitNlp(){
 function promptAddEvent(){
   var title = prompt("Tytuł wydarzenia:"); if(!title) return;
   var date = prompt("Data (RRRR-MM-DD):", todayStr()); if(!date) return;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(new Date(date+"T00:00:00"))){ alert("Podaj datę w formacie RRRR-MM-DD, np. 2027-01-10."); return; }
   var time = prompt("Godzina (GG:MM), opcjonalnie:", "");
+  if(time && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(time.trim())){ alert("Podaj godzinę w formacie GG:MM, np. 09:30."); return; }
+  if(time) time = time.trim().padStart(5, "0");
   var calendarName = gcalCalendars ? gcalCalendars[0].name : "Osobiste";
   if(gcalCalendars && gcalCalendars.length>1){
     var pick = prompt("Kalendarz ("+gcalCalendars.map(function(c){return c.name;}).join("/")+"):", calendarName);
