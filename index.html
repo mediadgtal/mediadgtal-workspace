@@ -8920,8 +8920,11 @@ function flushHabitsBackupPush(){
   });
 
   var backupYear = String(state.habitsBackupYear || yr);
+  // 2026-12-23 — grudzień poprzedniego roku też: odhaczenia za 31.12 robione już po Nowym Roku nie trafiały do żadnego pliku
+  var poprzedniGrudzien = (+backupYear-1)+"-12";
+  function wPliku(data){ return data.slice(0,4)===backupYear || data.slice(0,7)===poprzedniGrudzien; }
   var reportRows = [["miesiac","dni","raport"]];
-  Object.keys(state.habitReports||{}).filter(function(ym){ return ym.slice(0,4)===backupYear; }).sort().forEach(function(ym){
+  Object.keys(state.habitReports||{}).filter(wPliku).sort().forEach(function(ym){
     var rows = state.habitReports[ym];
     if(typeof rows === "string"){ reportRows.push([ym, "", rows]); return; }
     (rows||[]).forEach(function(r){ reportRows.push([ym, r.value||"", r.label||""]); });
@@ -8932,7 +8935,7 @@ function flushHabitsBackupPush(){
   // reprezentuje ten konkretny plik (każdy rok dostaje własny arkusz — patrz scheduleHabitsBackupPush).
   var allMonthsSet = {};
   state.habits.forEach(function(h){
-    Object.keys(h.log||{}).filter(function(dateKey){ return dateKey.slice(0,4)===backupYear; }).forEach(function(dateKey){ allMonthsSet[dateKey.slice(0,7)] = true; });
+    Object.keys(h.log||{}).filter(wPliku).forEach(function(dateKey){ allMonthsSet[dateKey.slice(0,7)] = true; });
   });
   var monthList = Object.keys(allMonthsSet).sort();
   function habitMonthTabName(ym){
