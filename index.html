@@ -20870,7 +20870,7 @@ import {
   getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut
 } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-auth.js";
 import {
-  initializeFirestore, doc, setDoc, onSnapshot, getDoc, collection, getDocs, writeBatch
+  initializeFirestore, doc, setDoc, onSnapshot, getDoc, collection, getDocs, writeBatch, waitForPendingWrites
 } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
 import {
   getStorage, ref, uploadBytes, getDownloadURL
@@ -22186,9 +22186,31 @@ function flushClientOpsFirestorePush(){
 // dokładnie "2026-08-24" (w tym nowe, prawdziwe zadania) i podmieniała je z powrotem na
 // coraz bardziej nieaktualną, zahardkodowaną listę sprzed incydentu.
 
+// 2026-12-23 — zmiany zrobione bez internetu są tylko w tej karcie: jej zamknięcie przed powrotem sieci je kasuje.
+// Gdy zapis nie dociera dłużej niż 5 s, mówi o tym status, a przeglądarka pyta przed zamknięciem karty.
+var niewyslaneOd = 0;
+function pilnujWyslania(){
+  if(niewyslaneOd) return;
+  niewyslaneOd = Date.now();
+  var pyta = false, zegar = setInterval(function(){
+    if(Date.now()-niewyslaneOd>5000) setSyncStatus("⚠ Brak połączenia — nie zamykaj karty, zmiany czekają na wysłanie");
+    if(pyta || pendingPush || !window.__daneZSerwera) return;
+    pyta = true;
+    waitForPendingWrites(db).catch(function(){}).then(function(){
+      pyta = false;
+      if(pendingPush) return;
+      clearInterval(zegar); niewyslaneOd = 0;
+      if(syncStatusEl && /^⚠ Brak połączenia/.test(syncStatusEl.textContent)) setSyncStatus("Zsynchronizowano");
+    });
+  }, 1000);
+}
+window.addEventListener("beforeunload", function(e){
+  if(niewyslaneOd && (navigator.onLine===false || Date.now()-niewyslaneOd>5000)){ e.preventDefault(); e.returnValue = ""; }
+});
 function scheduleFirestorePush(){
   pendingPush = true;
   setSyncStatus("Zapisywanie…");
+  pilnujWyslania();
   if(pushTimer) clearTimeout(pushTimer);
   pushTimer = setTimeout(flushPush, 500);
   scheduleCrmFirestorePush();
