@@ -17923,14 +17923,14 @@ if(typeof currentTab!=="undefined" && currentTab==="automatyzacje") renderAll();
 
 /* ---- pasek edytora ---- */
 .cz-pasek{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px}
-.cz-pasek .cz-nazwa{font-size:16px; font-weight:700; background:transparent; border:1px solid transparent; color:var(--text); padding:5px 8px; border-radius:8px; min-width:140px; max-width:320px}
+.cz-pasek .cz-nazwa{font-size:16px; font-weight:700; background:transparent; border:1px solid transparent; color:var(--text); padding:5px 8px; border-radius:8px; min-width:120px; width:200px; flex:0 1 200px}
 .cz-pasek .cz-nazwa:hover,.cz-pasek .cz-nazwa:focus{border-color:var(--border); outline:none}
 .cz-pasek .cz-sp{flex:1}
-.cz-chip-btn{background:var(--sidebar-bg); border:1px solid var(--border); color:var(--muted-light); border-radius:99px; padding:4px 11px; font-size:12px; cursor:pointer}
+.cz-chip-btn{white-space:nowrap; max-width:260px; overflow:hidden; text-overflow:ellipsis; background:var(--sidebar-bg); border:1px solid var(--border); color:var(--muted-light); border-radius:99px; padding:4px 11px; font-size:12px; cursor:pointer}
 .cz-chip-btn:hover{color:var(--text); border-color:var(--accent)}
 .cz-stan{font-size:12px; color:var(--muted-light)}
 .cz-zmiany{font-size:12px; color:var(--accent)}
-.cz-msg-pasek{font-size:12px; color:var(--muted-light)}
+.cz-msg-pasek{font-size:12px; color:var(--muted-light); max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .cz-ikonka{background:var(--sidebar-bg); border:1px solid var(--border); color:var(--text); border-radius:8px; width:32px; height:30px; font-size:15px; cursor:pointer}
 .cz-ikonka:disabled{opacity:.35; cursor:default}
 .cz-problemy{border-radius:99px; padding:4px 11px; font-size:12px; cursor:pointer; border:1px solid}
@@ -18146,12 +18146,13 @@ if(typeof currentTab!=="undefined" && currentTab==="automatyzacje") renderAll();
 //     { typ: "domyslna", coIle: "raz_na_dobe" | "zawsze" } // nic innego nie pasuje (domyślna odpowiedź)
 //   ],
 //   Komentarz: dowolne: true = każdy komentarz (bez słów).
+//   Każdy wyzwalacz może mieć kanal: "fb" | "ig" = działa tylko na tym kanale (np. inne odpowiedzi publiczne na IG).
 //   start: "k1",
 //   kroki: {
 //     k1: { typ: "wiadomosc", tekst: "hej {imie}", obraz: "https://…jpg", przyciski: [{ tytul: "Zaczynamy", dalej: "k2", tagi: ["x"] }], dalej: "k2", inaczej: "k9" },
 //     k2: { typ: "pytanie", tekst: "z jakiego miasta?", pole: "miasto", odpowiedzi: ["Poznań"], dalej: "k3" },
 //     k3: { typ: "akcje", tagi: ["t"], usunTagi: [], pola: { zrodlo: "ig" }, powiadom: "tekst dla Damiana", przypisz: true, wstrzymajGodz: 24, dalej: "k4" },
-//     k4: { typ: "warunek", jesli: { tag: "t" } | { brakTagow: ["a","b"] } | { pole: "miasto", rowne: "Poznań" } | { pole: "sale", zawiera: "1" }, tak: "k5", nie: "k6" },
+//     k4: { typ: "warunek", jesli: { tag: "t" } | { brakTagow: ["a","b"] } | { pole: "miasto", rowne: "Poznań" } | { pole: "sale", zawiera: "1" } | { kanal: "ig" }, tak: "k5", nie: "k6" },
 //     k5: { typ: "opoznienie", minut: 60, dalej: "k6" },
 //     k6: { typ: "koniec" }
 //   }
@@ -18208,6 +18209,7 @@ function nowyStan(stan) {
 
 function warunekSpelniony(w, stan) {
   if (!w) return false;
+  if (w.kanal) return stan.kanal === w.kanal;
   if (w.tag) return stan.tagi.includes(w.tag);
   if (w.brakTagow) return !w.brakTagow.some((t) => stan.tagi.includes(t));
   if (w.pole) {
@@ -18323,7 +18325,8 @@ function obsluzOdpowiedz(automatyzacje, stan, zd, akcje) {
 // Kolejność: najpierw wyzwalacze „z kontekstu” (komentarz, reklama, relacja, link), potem słowa,
 // na końcu ogólne (pierwsza wiadomość, domyślna odpowiedź). opcje.bezOgolnych – w trakcie rozmowy.
 function znajdzWyzwalacz(automatyzacje, zd, stan, opcje = {}) {
-  const aktywne = automatyzacje.filter((a) => a.aktywna !== false && (!a.kanaly || a.kanaly.includes(stan.kanal)));
+  const aktywne = automatyzacje.filter((a) => a.aktywna !== false && (!a.kanaly || a.kanaly.includes(stan.kanal)))
+    .map((a) => ({ a, wyz: (a.wyzwalacze || []).filter((w) => !w.kanal || w.kanal === stan.kanal) }));
   const wszystkiePosty = (w) => w.posty === "wszystkie" || !w.posty || !w.posty.length;
   const reklamaPasuje = (w, r) => (w.typ === "reklama" && (!w.reklamy || !w.reklamy.length || w.reklamy.includes(String(r.adId))))
     || (w.typ === "ref" && r.ref && normalizuj(w.ref) === normalizuj(r.ref));
@@ -18339,11 +18342,11 @@ function znajdzWyzwalacz(automatyzacje, zd, stan, opcje = {}) {
     sprawdzacze.push((w) => w.typ === "slowo" && pasujeSlowo(zd.tekst, w.slowa, w.dopasowanie));
   }
   for (const pasuje of sprawdzacze)
-    for (const a of aktywne) for (const w of a.wyzwalacze || []) if (pasuje(w)) return { auto: a, w };
+    for (const { a, wyz } of aktywne) for (const w of wyz) if (pasuje(w)) return { auto: a, w };
   if (opcje.bezOgolnych || zd.typ !== "wiadomosc" && zd.typ !== "reklama") return null;
-  if (stan.nowy) for (const a of aktywne) for (const w of a.wyzwalacze || []) if (w.typ === "pierwsza") return { auto: a, w };
+  if (stan.nowy) for (const { a, wyz } of aktywne) for (const w of wyz) if (w.typ === "pierwsza") return { auto: a, w };
   const czas = Date.parse(zd.czas || new Date().toISOString());
-  for (const a of aktywne) for (const w of a.wyzwalacze || []) {
+  for (const { a, wyz } of aktywne) for (const w of wyz) {
     if (w.typ !== "domyslna") continue;
     if (w.coIle !== "zawsze" && stan.domyslnaOstatnio && czas - Date.parse(stan.domyslnaOstatnio) < OKNO_24H_MS) continue;
     return { auto: a, w };
@@ -18470,6 +18473,7 @@ function problemy(auto) {
     if (w.typ === "komentarz" && Array.isArray(w.posty) && !w.posty.length) blad("Wyzwalacz „komentarz”: wybierz posty albo „wszystkie”", g);
     if (w.typ === "ref" && !String(w.ref || "").trim()) blad("Wyzwalacz „link”: wpisz wartość ref", g);
     if ((w.typ === "story" || w.typ === "wzmianka") && !kanaly.includes("ig")) uwaga("Relacje działają tylko na Instagramie – włącz kanał Instagram", g);
+    if (w.kanal && !kanaly.includes(w.kanal)) uwaga(`Wyzwalacz tylko dla ${w.kanal === "ig" ? "Instagrama" : "Messengera"}, a ten kanał jest wyłączony`, g);
   });
   return wynik;
 }
@@ -18484,7 +18488,7 @@ if (typeof module !== "undefined") module.exports = api;
 if (typeof window !== "undefined") window.CzatSilnik = api;
 
 })();
-window.CZAT_WZOR_POLICZ = {"id": "policz", "klient": "MediaDGtal", "nazwa": "POLICZ", "aktywna": true, "kanaly": ["fb", "ig"], "wyzwalacze": [{"typ": "slowo", "slowa": ["POLICZ", "poznać szczegóły", "poznac szczegoly", "ofert"]}, {"typ": "komentarz", "slowa": ["POLICZ", "szczegóły", "szczegoly"], "posty": "wszystkie", "odpowiedziPubliczne": []}], "start": "powitanie", "kroki": {"powitanie": {"nazwa": "Welcome Node", "typ": "wiadomosc", "tekst": "Hej, super ze piszesz! na 30 min spotkaniu online policzymy na Twoich liczbach ile reklama moze dac Twojemu studiu.\nZanim wybierzesz termin odpowiedz mi prosze na 4 szybkie pytania.", "przyciski": [{"tytul": "jasne", "dalej": "miasto"}, {"tytul": "nie", "dalej": "bezPytan"}]}, "bezPytan": {"nazwa": "Send Message #2", "typ": "wiadomosc", "tekst": "spoko, bez pytan tez sie da 🙂 napisz mi po prostu w 1-2 zdaniach co prowadzisz i czego szukasz, odpisze Ci sam jak tylko zobacze", "dalej": "bezPytanAkcje"}, "bezPytanAkcje": {"nazwa": "Actions #4", "typ": "akcje", "tagi": ["policz_nie"], "przypisz": true, "powiadom": "{imie} – POLICZ: wybrane „nie”, napisze sam(a), odpisz"}, "miasto": {"nazwa": "Collect Miasto", "typ": "pytanie", "tekst": "w jakim mieście masz swoje studio?", "pole": "miasto", "dalej": "rodzajStudia"}, "rodzajStudia": {"nazwa": "Send Message #3", "typ": "pytanie", "tekst": "a jakie to studio?", "pole": "rodzaj_studia", "dalej": "sale"}, "sale": {"nazwa": "Collect Liczba Sal", "typ": "pytanie", "tekst": "ile masz sal?", "pole": "liczba_sal", "przyciski": [{"tytul": "1", "dalej": "sala1"}, {"tytul": "2", "dalej": "cena"}, {"tytul": "3 i więcej", "dalej": "cena"}]}, "sala1": {"nazwa": "Actions #3", "typ": "akcje", "tagi": ["sala_1"], "dalej": "cena"}, "cena": {"nazwa": "Collect Cena Karnetu", "typ": "pytanie", "tekst": "ile kosztuje u Ciebie najpopularniejszy karnet? (np. 4 wejscia)", "pole": "cena_karnetu", "dalej": "ktoOdpowiada"}, "ktoOdpowiada": {"nazwa": "Collect Kto Odzywania", "typ": "pytanie", "tekst": "kto u Ciebie odpowiada na zgłoszenia?", "pole": "kto_odpowiada", "przyciski": [{"tytul": "ja sama", "dalej": "termin"}, {"tytul": "recepcja / zespół", "dalej": "termin"}, {"tytul": "nikt na razie", "dalej": "termin"}]}, "termin": {"nazwa": "Multiple Rooms Response", "typ": "wiadomosc", "tekst": "Dzięki! 😉wygląda na to, że możemy razem policzyć konkretne liczby.\nWybierz termin na max 30 min online lub kliknij \"zadzwoń do mnie\" jeśli wolisz żebym przedzwonił.", "przyciski": [{"tytul": "wybierz termin", "url": "https://calendly.com/kontakt-mediadgtal"}, {"tytul": "zadzwoń do mnie", "dalej": "telefon"}], "poWyslaniu": "kwalifikacja"}, "kwalifikacja": {"nazwa": "Actions", "typ": "akcje", "tagi": ["policz_kwalifikacja"], "powiadom": "{imie} – POLICZ ukończony: {pole.miasto}, {pole.rodzaj_studia}, sale: {pole.liczba_sal}, karnet: {pole.cena_karnetu}, zgłoszenia: {pole.kto_odpowiada}"}, "telefon": {"nazwa": "Send Message", "typ": "pytanie", "tekst": "Podaj proszę swój numer telefonu, oddzwonię w ciągu 24 godzin (pon-pt):", "pole": "telefon", "walidacja": "telefon", "dalej": "telefonAkcje"}, "telefonAkcje": {"nazwa": "Actions #2", "typ": "akcje", "tagi": ["prosi_o_telefon"], "powiadom": "{imie} prosi o telefon: {pole.telefon} ({pole.miasto})", "dalej": "dziekujemy"}, "dziekujemy": {"nazwa": "Send Message #1", "typ": "wiadomosc", "tekst": "Dzięki! Zadzwonię najpóźniej w ciągu 24 godzin. Do usłyszenia! 💪"}}, "uklad": {"_start": {"x": 0, "y": 0}, "powitanie": {"x": 300, "y": 0}, "miasto": {"x": 600, "y": 0}, "rodzajStudia": {"x": 600, "y": 330}, "sale": {"x": 900, "y": 0}, "sala1": {"x": 900, "y": 330}, "cena": {"x": 1200, "y": 0}, "ktoOdpowiada": {"x": 1500, "y": 0}, "termin": {"x": 1800, "y": 0}, "kwalifikacja": {"x": 1800, "y": 330}, "telefon": {"x": 2100, "y": 0}, "telefonAkcje": {"x": 2400, "y": 0}, "dziekujemy": {"x": 2400, "y": 260}, "bezPytan": {"x": 300, "y": 380}, "bezPytanAkcje": {"x": 600, "y": 620}}};
+window.CZAT_WZORY_WBUDOWANE = [{"id": "_policz", "nazwa": "POLICZ – jedna wiadomość + rozmowa osobiście (z ManyChata)", "kategoria": "Leady z reklam", "opis": "Słowo „policz”/„poznać szczegóły”/„ofert” albo komentarz „POLICZ/szczegóły” → tag lead_reklama, przypisanie do Damiana, powiadomienie → jedna wiadomość: kim jestem + prośba o studio i miasto, odpowiedź osobiście jeszcze dziś.", "uwagi": "Wersja od 22.12 (Damian odszedł od 4 pytań na rzecz rozmowy osobiście). Na FB jedna odpowiedź publiczna, na IG trzy – osobne wyzwalacze z kanałem. Słowo „ofert” łapie „Poproszę o ofertę.” z sugerowanych odpowiedzi Messengera.", "automatyzacja": {"id": "policz", "klient": "MediaDGtal", "nazwa": "POLICZ", "aktywna": false, "kanaly": ["fb", "ig"], "wyzwalacze": [{"typ": "slowo", "slowa": ["POLICZ", "poznać szczegóły", "poznac szczegoly", "ofert"]}, {"typ": "komentarz", "kanal": "fb", "slowa": ["POLICZ", "szczegóły", "szczegoly"], "posty": "wszystkie", "odpowiedziPubliczne": ["Wysłałem Ci wiadomość, zajrzyj do Messengera 🙂"]}, {"typ": "komentarz", "kanal": "ig", "slowa": ["POLICZ", "szczegóły", "szczegoly"], "posty": "wszystkie", "odpowiedziPubliczne": ["Wysłałem Ci wiadomość, zajrzyj do DM 🙂", "Odpisałem w wiadomości prywatnej, sprawdź DM!", "Dzięki! Szczegóły czekają na Ciebie w DM 📩"]}], "start": "lead", "kroki": {"lead": {"nazwa": "Actions #4", "typ": "akcje", "tagi": ["lead_reklama"], "przypisz": true, "powiadom": "{imie} – POLICZ: nowa rozmowa, odpisz osobiście (pytam o studio i miasto)", "dalej": "powitanie"}, "powitanie": {"nazwa": "Welcome Node", "typ": "wiadomosc", "tekst": "Hej! dzięki że piszesz :) w skrócie: ustawiam reklamy dla szkół tańca i studiów pole dance i układam cały proces, żeby zgłoszenia zamieniały się w zapisy. Napisz mi jakie masz studio i z jakiego miasta, odezwę się dziś osobiście 😊"}}}}, {"id": "_kwalifikacja", "nazwa": "Kwalifikacja studia – 4 pytania (dawny POLICZ)", "kategoria": "Kwalifikacja leadów", "opis": "Powitanie z „jasne/nie” → pytania (miasto, rodzaj studia, liczba sal, cena karnetu, kto odpowiada) → link do Calendly albo prośba o telefon. „nie” → prośba o opis własnymi słowami. Powiadomienie na Slacku z odpowiedziami.", "uwagi": "To była wersja POLICZ do 22.12 – Damian zamienił ją na jedną wiadomość i rozmowę osobiście. Używać, gdy klient chce automatycznej kwalifikacji. Literówki zostawione celowo.", "automatyzacja": {"id": "kwalifikacja", "klient": "MediaDGtal", "nazwa": "POLICZ – pełna kwalifikacja", "aktywna": false, "kanaly": ["fb", "ig"], "wyzwalacze": [{"typ": "slowo", "slowa": ["POLICZ", "poznać szczegóły", "poznac szczegoly", "ofert"]}, {"typ": "komentarz", "slowa": ["POLICZ", "szczegóły", "szczegoly"], "posty": "wszystkie", "odpowiedziPubliczne": []}], "start": "powitanie", "kroki": {"powitanie": {"nazwa": "Welcome Node", "typ": "wiadomosc", "tekst": "Hej, super ze piszesz! na 30 min spotkaniu online policzymy na Twoich liczbach ile reklama moze dac Twojemu studiu.\nZanim wybierzesz termin odpowiedz mi prosze na 4 szybkie pytania.", "przyciski": [{"tytul": "jasne", "dalej": "miasto"}, {"tytul": "nie", "dalej": "bezPytan"}]}, "bezPytan": {"nazwa": "Send Message #2", "typ": "wiadomosc", "tekst": "spoko, bez pytań też się da 🙂 napisz mi po prostu w kilku zdaniach co prowadzisz i czego szukasz :)", "dalej": "bezPytanAkcje"}, "bezPytanAkcje": {"nazwa": "Actions #4", "typ": "akcje", "tagi": ["policz_nie"], "przypisz": true, "powiadom": "{imie} – POLICZ: wybrane „nie”, napisze sam(a), odpisz"}, "miasto": {"nazwa": "Collect Miasto", "typ": "pytanie", "tekst": "w jakim mieście masz swoje studio?", "pole": "miasto", "dalej": "rodzajStudia"}, "rodzajStudia": {"nazwa": "Send Message #3", "typ": "pytanie", "tekst": "a jakie to studio?", "pole": "rodzaj_studia", "dalej": "sale"}, "sale": {"nazwa": "Collect Liczba Sal", "typ": "pytanie", "tekst": "ile masz sal?", "pole": "liczba_sal", "przyciski": [{"tytul": "1", "dalej": "sala1"}, {"tytul": "2", "dalej": "cena"}, {"tytul": "3 i więcej", "dalej": "cena"}]}, "sala1": {"nazwa": "Actions #3", "typ": "akcje", "tagi": ["sala_1"], "dalej": "cena"}, "cena": {"nazwa": "Collect Cena Karnetu", "typ": "pytanie", "tekst": "ile kosztuje u Ciebie najpopularniejszy karnet? (np. 4 wejscia)", "pole": "cena_karnetu", "dalej": "ktoOdpowiada"}, "ktoOdpowiada": {"nazwa": "Collect Kto Odzywania", "typ": "pytanie", "tekst": "kto u Ciebie odpowiada na zgłoszenia?", "pole": "kto_odpowiada", "przyciski": [{"tytul": "ja sama", "dalej": "termin"}, {"tytul": "recepcja / zespół", "dalej": "termin"}, {"tytul": "nikt na razie", "dalej": "termin"}]}, "termin": {"nazwa": "Multiple Rooms Response", "typ": "wiadomosc", "tekst": "Dzięki! 🥳 wygląda na to, że możemy razem policzyć konkretne liczby.\nWybierz termin na max 30 min online lub kliknij \"zadzwoń do mnie\" jeśli wolisz żebym przedzwonił.", "przyciski": [{"tytul": "wybierz termin", "url": "https://calendly.com/kontakt-mediadgtal/30min-konsultacja"}, {"tytul": "zadzwoń do mnie", "dalej": "telefon"}], "poWyslaniu": "kwalifikacja"}, "kwalifikacja": {"nazwa": "Actions", "typ": "akcje", "tagi": ["policz_kwalifikacja"], "powiadom": "{imie} – POLICZ ukończony: {pole.miasto}, {pole.rodzaj_studia}, sale: {pole.liczba_sal}, karnet: {pole.cena_karnetu}, zgłoszenia: {pole.kto_odpowiada}"}, "telefon": {"nazwa": "Send Message", "typ": "pytanie", "tekst": "Poda proszęj swój numer telefonu, oddzwonię w ciągu 24 godzin (pon–pt):", "pole": "telefon", "walidacja": "telefon", "dalej": "telefonAkcje"}, "telefonAkcje": {"nazwa": "Actions #2", "typ": "akcje", "tagi": ["prosi_o_telefon"], "powiadom": "{imie} prosi o telefon: {pole.telefon} ({pole.miasto})", "dalej": "dziekujemy"}, "dziekujemy": {"nazwa": "Send Message #1", "typ": "wiadomosc", "tekst": "Dzięki! Zadzwonię najpóźniej w ciągu 24 godzin. Do usłyszenia! 💪"}}, "uklad": {"_start": {"x": 0, "y": 0}, "powitanie": {"x": 300, "y": 0}, "miasto": {"x": 600, "y": 0}, "rodzajStudia": {"x": 600, "y": 330}, "sale": {"x": 900, "y": 0}, "sala1": {"x": 900, "y": 330}, "cena": {"x": 1200, "y": 0}, "ktoOdpowiada": {"x": 1500, "y": 0}, "termin": {"x": 1800, "y": 0}, "kwalifikacja": {"x": 1800, "y": 330}, "telefon": {"x": 2100, "y": 0}, "telefonAkcje": {"x": 2400, "y": 0}, "dziekujemy": {"x": 2400, "y": 260}, "bezPytan": {"x": 300, "y": 380}, "bezPytanAkcje": {"x": 600, "y": 620}}}}, {"id": "_audyt", "nazwa": "AUDYT – komentarz → 3 ścieżki (z ManyChata)", "kategoria": "Komentarze → kwalifikacja", "opis": "Komentarz „audyt” → prywatna wiadomość z „Zaczynamy” → „Czego potrzebujesz?”: Działam samodzielnie (ściąga z posta + przycisk pomocy) / Potrzebuję wskazówek (obszar + problem) / Oddaję to Tobie (zajęcia, miasto, reklamy). Ścieżki B i C kończą się przypisaniem do Damiana, powiadomieniem i wyciszeniem bota na 24 h.", "uwagi": "Gdy post na FB i IG różni się formą (grafika vs karuzela), użyj bloku Warunek → „pisze na kanale”. Na FB bez odpowiedzi publicznej (tak było w ManyChacie). Przypominajkę po 20 h Damian odrzucił – nie dodawać.", "automatyzacja": {"id": "audyt", "klient": "MediaDGtal", "nazwa": "AUDYT", "aktywna": false, "kanaly": ["fb", "ig"], "wyzwalacze": [{"typ": "komentarz", "kanal": "ig", "slowa": ["audyt"], "posty": "wszystkie", "odpowiedziPubliczne": ["Wysłałem Ci DM 📩", "Sprawdź wiadomości, wysłałem Ci DM 📩", "Wysłałem Ci DM, zajrzyj 📩"]}, {"typ": "komentarz", "kanal": "fb", "slowa": ["audyt"], "posty": "wszystkie", "odpowiedziPubliczne": []}], "start": "powitanie", "kroki": {"powitanie": {"nazwa": "Send Message", "typ": "wiadomosc", "tekst": "Hej, tu Damian 👋 Dzięki za komentarz. Kliknij poniżej i powiedz mi, czego potrzebujesz.", "przyciski": [{"tytul": "Zaczynamy", "dalej": "czego"}]}, "czego": {"nazwa": "Czego potrzebujesz", "typ": "wiadomosc", "tekst": "Czego potrzebujesz?", "przyciski": [{"tytul": "Działam samodzielnie", "dalej": "jakiPost", "tagi": ["audyt_samodzielnie"]}, {"tytul": "Potrzebuję wskazówek", "dalej": "obszar", "tagi": ["audyt_wskazowki"]}, {"tytul": "Oddaję to Tobie", "dalej": "zajecia", "tagi": ["audyt_oddaje"]}]}, "jakiPost": {"nazwa": "A: grafika czy karuzela", "typ": "warunek", "jesli": {"kanal": "ig"}, "tak": "sciagaIg", "nie": "sciagaFb"}, "sciagaIg": {"nazwa": "A: ściąga (IG)", "typ": "wiadomosc", "tekst": "Super. Lista z karuzeli to Twoja ściąga, zapisz post, żeby mieć ją pod ręką. Jeśli coś Cię zatrzyma, kliknij poniżej.", "przyciski": [{"tytul": "Potrzebuję pomocy", "dalej": "obszar", "tagi": ["audyt_wskazowki"]}]}, "sciagaFb": {"nazwa": "A: ściąga (FB)", "typ": "wiadomosc", "tekst": "Super. Lista z grafiki to Twoja ściąga, zapisz post, żeby mieć ją pod ręką. Jeśli coś Cię zatrzyma, kliknij poniżej.", "przyciski": [{"tytul": "Potrzebuję pomocy", "dalej": "obszar", "tagi": ["audyt_wskazowki"]}]}, "obszar": {"nazwa": "B: obszar", "typ": "pytanie", "tekst": "Którego miejsca dotyczy pytanie?", "pole": "audyt_obszar", "przyciski": [{"tytul": "Facebook", "dalej": "problem"}, {"tytul": "Instagram", "dalej": "problem"}, {"tytul": "Strona WWW", "dalej": "problem"}, {"tytul": "Konto reklamowe", "dalej": "problem"}], "dalej": "problem"}, "problem": {"nazwa": "B: problem", "typ": "pytanie", "tekst": "Napisz w jednym zdaniu, z czym masz problem.", "pole": "audyt_problem", "dalej": "dziekiB"}, "dziekiB": {"nazwa": "B: dzięki", "typ": "wiadomosc", "tekst": "Dzięki. Odpiszę Ci osobiście jeszcze dziś.", "dalej": "akcjeB"}, "akcjeB": {"nazwa": "B: przypisz + powiadom", "typ": "akcje", "przypisz": true, "wstrzymajGodz": 24, "powiadom": "{imie} – AUDYT (wskazówki): {pole.audyt_obszar} – {pole.audyt_problem}"}, "zajecia": {"nazwa": "C: zajęcia", "typ": "pytanie", "tekst": "Jakie zajęcia prowadzi Twoje Studio?", "pole": "rodzaj_zajec", "przyciski": [{"tytul": "Taniec", "dalej": "miasto"}, {"tytul": "Pole Dance", "dalej": "miasto"}, {"tytul": "Joga lub Pilates", "dalej": "miasto"}, {"tytul": "Sztuki walki", "dalej": "miasto"}, {"tytul": "Inne", "dalej": "miasto"}], "dalej": "miasto"}, "miasto": {"nazwa": "C: miasto", "typ": "pytanie", "tekst": "Z jakiego miasta jesteś?", "pole": "miasto", "dalej": "reklamy"}, "reklamy": {"nazwa": "C: reklamy", "typ": "pytanie", "tekst": "Prowadzisz teraz reklamy?", "pole": "reklamy", "przyciski": [{"tytul": "Tak, kampanie", "dalej": "dziekiC"}, {"tytul": "Promowane posty", "dalej": "dziekiC"}, {"tytul": "Nie prowadzę", "dalej": "dziekiC"}], "dalej": "dziekiC"}, "dziekiC": {"nazwa": "C: dzięki", "typ": "wiadomosc", "tekst": "Mam wszystko, czego potrzebuję. Wchodzę do rozmowy osobiście jeszcze dziś.", "dalej": "akcjeC"}, "akcjeC": {"nazwa": "C: przypisz + powiadom", "typ": "akcje", "przypisz": true, "wstrzymajGodz": 24, "powiadom": "{imie} – AUDYT (oddaje): {pole.rodzaj_zajec}, {pole.miasto}, reklamy: {pole.reklamy}"}}}}, {"id": "_urlop", "nazwa": "URLOP – automatyzacja na czas przerwy (z ManyChata)", "kategoria": "Komentarze → kwalifikacja", "opis": "Komentarz „urlop” pod dowolnym postem → prywatna wiadomość z przyciskiem „Zaczynamy” → 3 pytania (co zautomatyzować, czy prowadzi reklamy, jakie studio i kiedy przerwa) → podziękowanie, tag urlop, przypisanie do Damiana, powiadomienie, bot milknie na 24 h.", "uwagi": "Inne odpowiedzi publiczne na FB („Messenger”) i IG („DM”) – osobny wyzwalacz na kanał. Pytania z przyciskami przyjmują też wpisany tekst. Pierwsza wiadomość po komentarzu to prywatna odpowiedź – dalej rozmowa rusza dopiero po kliknięciu „Zaczynamy”.", "automatyzacja": {"id": "urlop", "klient": "MediaDGtal", "nazwa": "URLOP", "aktywna": false, "kanaly": ["fb", "ig"], "wyzwalacze": [{"typ": "komentarz", "kanal": "fb", "slowa": ["urlop"], "posty": "wszystkie", "odpowiedziPubliczne": ["Wysłałem Ci wiadomość na Messengerze 📩", "Sprawdź Messengera ✌️", "Leci do Ciebie na Messengera 🙌"]}, {"typ": "komentarz", "kanal": "ig", "slowa": ["urlop"], "posty": "wszystkie", "odpowiedziPubliczne": ["Wysłałem Ci DM 📩", "Sprawdź DM ✌️", "Leci do Ciebie na DM 🙌"]}], "start": "powitanie", "kroki": {"powitanie": {"nazwa": "Send Message", "typ": "wiadomosc", "tekst": "Hej, tu Damian 👋 Dzięki za komentarz. Planujesz przerwę i chcesz, żeby zgłoszenia spływały bez Ciebie? Kliknij poniżej, zadam Ci 3 krótkie pytania.", "przyciski": [{"tytul": "Zaczynamy", "dalej": "automatyzacja"}]}, "automatyzacja": {"nazwa": "Send Message #1", "typ": "pytanie", "tekst": "Super! Pytanie 1 z 3: co chcesz zautomatyzować?", "pole": "urlop_automatyzacja", "przyciski": [{"tytul": "Odpowiedzi na DM", "dalej": "reklamy"}, {"tytul": "Leady z formularza", "dalej": "reklamy"}, {"tytul": "Jedno i drugie", "dalej": "reklamy"}], "dalej": "reklamy"}, "reklamy": {"nazwa": "Send Message #2", "typ": "pytanie", "tekst": "Pytanie 2 z 3: prowadzisz teraz reklamy?", "pole": "urlop_reklamy", "przyciski": [{"tytul": "Tak, samodzielnie", "dalej": "opis"}, {"tytul": "Tak, ktoś mi je robi", "dalej": "opis"}, {"tytul": "Nie prowadzę", "dalej": "opis"}], "dalej": "opis"}, "opis": {"nazwa": "Send Message #3", "typ": "pytanie", "tekst": "Pytanie 3 z 3: napisz w kilku słowach, jakie masz Studio i kiedy planujesz przerwę.", "pole": "urlop_opis", "dalej": "dzieki"}, "dzieki": {"nazwa": "Send Message #4", "typ": "wiadomosc", "tekst": "Dzięki! Mam wszystko, czego potrzebuję. Odezwę się osobiście tu, w tej rozmowie ✌️", "dalej": "akcje"}, "akcje": {"nazwa": "Actions", "typ": "akcje", "tagi": ["urlop"], "przypisz": true, "wstrzymajGodz": 24, "powiadom": "{imie} – URLOP: chce zautomatyzować: {pole.urlop_automatyzacja}, reklamy: {pole.urlop_reklamy}, studio/przerwa: {pole.urlop_opis}"}}}}];
 // 2026-12-22 — Automatyzacje → Czat: nasz system automatyzacji rozmów (Messenger + Instagram), zamiennik ManyChata.
 // Budowanie od zera: wyzwalacze (8 rodzajów), bloki (wiadomość, pytanie, akcje, warunek, opóźnienie), strzałki,
 // wzory (baza wiedzy do kolejnych klientów) i konta klientów (która strona/IG należy do kogo).
@@ -18559,9 +18563,7 @@ function czatKlienci(){
   return Object.keys(s).sort(function(a,b){ return a.localeCompare(b, "pl"); });
 }
 function czatWzoryWszystkie(){
-  var wb = window.CZAT_WZOR_POLICZ ? [{id:"_policz", wbudowany:true, nazwa:"POLICZ – kwalifikacja studia (z ManyChata)", kategoria:"Kwalifikacja leadów",
-    opis:"Słowo „policz”/„oferta” albo komentarz → pytania (miasto, rodzaj studia, liczba sal, cena karnetu, kto odpowiada) → link do Calendly albo prośba o telefon. Powiadomienie na Slacku z odpowiedziami.",
-    uwagi:"Literówki w wiadomościach zostawione celowo (brzmi po ludzku). Przyciski max 20 znaków.", automatyzacja:window.CZAT_WZOR_POLICZ}] : [];
+  var wb = (window.CZAT_WZORY_WBUDOWANE || []).map(function(w){ return Object.assign({wbudowany:true}, w); });
   return wb.concat((czatUI.dane && czatUI.dane.wzory) || []);
 }
 
@@ -18596,6 +18598,10 @@ function czatZmieniono(){
 
 // ================= LISTA AUTOMATYZACJI =================
 function czatOpisWyzw(w){
+  var o = czatOpisWyzw0(w);
+  return w.kanal ? o + (w.kanal==="ig" ? " · tylko Instagram" : " · tylko Messenger") : o;
+}
+function czatOpisWyzw0(w){
   var sl = (w.slowa||[]).join(", ");
   switch(w.typ){
     case "slowo": return (w.dopasowanie==="rowne" ? "Wiadomość to dokładnie: " : "Wiadomość zawiera: ") + (sl||"(dodaj słowa)");
@@ -18695,18 +18701,19 @@ function czatNowaOkno(){
     '<div class="cz-modal-stopka"><button class="btn small secondary" onclick="czatZamknijModal()">Anuluj</button><button class="btn small" onclick="czatUtworz()">Utwórz</button></div>', true);
 }
 function czatUtworz(){
-  var nazwa = document.getElementById("czN-nazwa").value.trim() || "Nowa automatyzacja";
+  var nazwa = document.getElementById("czN-nazwa").value.trim();
   var klient = document.getElementById("czN-klient").value.trim() || "MediaDGtal";
   var kanaly = []; if(document.getElementById("czN-fb").checked) kanaly.push("fb"); if(document.getElementById("czN-ig").checked) kanaly.push("ig");
   var wz = (document.querySelector('input[name="czN-wzor"]:checked')||{}).value;
   var a;
   if(wz){
     var w = czatWzoryWszystkie().filter(function(x){ return x.id===wz; })[0];
-    a = czatKopia(w.automatyzacja); delete a.zrodlo;
+    a = czatKopia(w.automatyzacja); delete a.zrodlo; nazwa = nazwa || a.nazwa;
+    if(!a.uklad) czatUI._ulozPoRenderze = true;
   } else {
     a = {wyzwalacze:[], start:"k1", kroki:{k1:{nazwa:"Wiadomość", typ:"wiadomosc", tekst:""}}, uklad:{_start:{x:0,y:0}, k1:{x:340,y:0}}};
   }
-  a.id = czatNowyId("auto"); a.nazwa = nazwa; a.klient = klient; a.kanaly = kanaly.length ? kanaly : ["fb","ig"];
+  a.id = czatNowyId("auto"); a.nazwa = nazwa || "Nowa automatyzacja"; a.klient = klient; a.kanaly = kanaly.length ? kanaly : ["fb","ig"];
   a.aktywna = false; a.utworzono = czatTeraz();
   czatZamknijModal();
   czatOtworzObiekt(a, true);
@@ -18824,6 +18831,13 @@ function czatUstawWyjscie(blok, klucz, cel){
 }
 
 // ================= UKŁAD =================
+// Wysokość bloku: zmierzona na planszy, a gdy blok jeszcze nie jest narysowany – szacunek z treści.
+function czatWysokoscBloku(a, id){
+  var el = document.querySelector('#czSwiat .cz-blok[data-id="'+CSS.escape(id)+'"]');
+  if(el && el.offsetHeight) return el.offsetHeight;
+  var k = a.kroki[id] || {}, prz = (k.przyciski||[]).length;
+  return 110 + prz*24 + Math.ceil(String(k.tekst||"").length/34)*17 + (k.typ==="pytanie"?34:0) + (k.typ==="akcje"?60:0) + (prz?44:0);
+}
 function czatUzupelnijUklad(a){
   a.uklad = a.uklad || {};
   if(!a.uklad._start) a.uklad._start = {x:0, y:0};
@@ -18832,16 +18846,18 @@ function czatUzupelnijUklad(a){
     var e = kolejka.shift(), id = e[0], g = e[1];
     if(!id || odw[id] || !a.kroki[id]) continue;
     odw[id] = 1;
-    if(!a.uklad[id]){ kol[g] = kol[g]||0; a.uklad[id] = {x:g*320, y:kol[g]*300}; kol[g]++; }
+    if(!a.uklad[id]){ kol[g] = kol[g]||0; a.uklad[id] = {x:g*320, y:kol[g]}; kol[g] += czatWysokoscBloku(a, id) + 40; }
     czatWyjscia(a.kroki[id]).forEach(function(w){ if(w.cel) kolejka.push([w.cel, g+1]); });
   }
-  var y = 650;
-  Object.keys(a.kroki).forEach(function(id){ if(!a.uklad[id]){ a.uklad[id] = {x:320, y:y}; y += 260; } });
+  var y = Math.max.apply(null, [650].concat(Object.keys(kol).map(function(g){ return kol[g] + 60; })));
+  Object.keys(a.kroki).forEach(function(id){ if(!a.uklad[id]){ a.uklad[id] = {x:320, y:y}; y += czatWysokoscBloku(a, id) + 40; } });
 }
 function czatUporzadkuj(){
   czatZapamietaj();
-  var a = czatUI.auto; a.uklad = {_start:{x:0,y:0}};
-  czatUzupelnijUklad(a); czatZmieniono(); czatRysujPlansze(); czatDopasuj(0.25);
+  var a = czatUI.auto;
+  // Dwa przebiegi: najpierw szacunek, potem z wysokościami zmierzonymi na narysowanej planszy.
+  for(var i=0; i<2; i++){ a.uklad = {_start:{x:0,y:0}}; czatUzupelnijUklad(a); czatRysujPlansze(); }
+  czatZmieniono(); czatDopasuj(0.25);
 }
 
 // ================= WIDOK EDYTORA =================
@@ -18854,7 +18870,7 @@ function czatRenderPasek(){
     '<span class="cz-stan">'+(a.aktywna?'Włączona':'Wyłączona')+'</span>'+
     '<span class="cz-zmiany" id="czZmiany">'+(czatUI.zmiany?'● niezapisane zmiany':'')+'</span>'+
     '<span class="cz-sp"></span>'+
-    (czatUI.msg ? '<span class="cz-msg-pasek">'+czatEsc(czatUI.msg)+'</span>' : '')+
+    (czatUI.msg ? '<span class="cz-msg-pasek" title="'+czatEsc(czatUI.msg)+'">'+czatEsc(czatUI.msg)+'</span>' : '')+
     '<button class="cz-ikonka" title="Cofnij (Ctrl+Z)" onclick="czatCofnij()" '+(czatUI.wstecz.length?'':'disabled')+'>↶</button>'+
     '<button class="cz-ikonka" title="Ponów (Ctrl+Shift+Z)" onclick="czatPonow()" '+(czatUI.naprzod.length?'':'disabled')+'>↷</button>'+
     (p.length ? '<button class="cz-problemy '+(nb?'cz-zle':'cz-uwagi')+'" onclick="czatPokazProblemy()">'+(nb?'⛔ '+nb+' do poprawy':'')+(nb&&nu?' · ':'')+(nu?'⚠️ '+nu+' uwag'+(nu===1?'a':'i'):'')+'</button>'
@@ -18923,7 +18939,7 @@ function czatHtmlBloku(id){
   }
   if(k.typ==="warunek"){
     var j = k.jesli||{};
-    var opis = j.tag ? 'ma tag „'+czatEsc(j.tag)+'”' : j.brakTagow ? 'nie ma tagów: '+czatEsc(j.brakTagow.join(", ")) :
+    var opis = j.kanal ? 'pisze na '+(j.kanal==="ig"?"Instagramie":"Messengerze") : j.tag ? 'ma tag „'+czatEsc(j.tag)+'”' : j.brakTagow ? 'nie ma tagów: '+czatEsc(j.brakTagow.join(", ")) :
       j.pole ? 'pole „'+czatEsc(j.pole)+'” '+("rowne" in j ? '= '+czatEsc(j.rowne) : "zawiera" in j ? 'zawiera „'+czatEsc(j.zawiera)+'”' : j.puste ? 'jest puste' : 'jest wypełnione') : '(kliknij, żeby ustawić)';
     s += '<div class="cz-tresc" data-akcja="tekst">Jeśli kontakt '+opis+'</div>';
   }
@@ -19261,7 +19277,11 @@ function czatPanelWyzwalacza(){
     h += czatPole("Jak często", '<select onchange="czatZapamietaj();czatUstawW(\'coIle\',this.value)"><option value="raz_na_dobe">raz na dobę dla tej samej osoby</option><option value="zawsze"'+(w.coIle==="zawsze"?' selected':'')+'>za każdym razem</option></select>',
       'Raz na dobę jest bezpieczniej – bot nie wtrąca się w każdą wiadomość, gdy rozmawiasz z kimś sam.');
   }
-  if(w.typ==="wzmianka" || w.typ==="pierwsza") h += '<p class="cz-uwaga">Ten wyzwalacz nie ma dodatkowych ustawień.</p>';
+  if(w.typ==="wzmianka") h += '<p class="cz-uwaga">Ten wyzwalacz nie ma dodatkowych ustawień.</p>';
+  if(w.typ!=="story" && w.typ!=="wzmianka")
+    h += czatPole("Na którym kanale", '<select onchange="czatZapamietaj();czatUstawW(\'kanal\',this.value||undefined,true)">'+
+      [["","Messenger i Instagram"],["fb","tylko Messenger"],["ig","tylko Instagram"]].map(function(o){ return '<option value="'+o[0]+'"'+((w.kanal||"")===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join("")+'</select>',
+      'Np. dwa wyzwalacze komentarza: jeden „tylko Messenger” z odpowiedzią „Sprawdź Messengera”, drugi „tylko Instagram” z „Sprawdź DM”.');
   h += '<hr><div class="cz-rzad cz-zawijaj"><button class="btn small secondary" onclick="czatWybierz(\'_start\')">← Wszystkie wyzwalacze</button>'+
     '<button class="btn small secondary cz-czerwony" onclick="czatUsunWyzwalacz('+i+')">Usuń wyzwalacz</button></div>';
   return h;
@@ -19457,14 +19477,16 @@ function czatPanelAkcji(k, id){
   return h;
 }
 function czatPanelWarunku(k, id){
-  var j = k.jesli||{}, r = j.brakTagow ? "brakTagow" : j.pole!=null && !j.tag ? ("rowne" in j ? "rowne" : "zawiera" in j ? "zawiera" : j.puste ? "puste" : "wypelnione") : "tag";
+  var j = k.jesli||{}, r = j.kanal ? "kanal" : j.brakTagow ? "brakTagow" : j.pole!=null && !j.tag ? ("rowne" in j ? "rowne" : "zawiera" in j ? "zawiera" : j.puste ? "puste" : "wypelnione") : "tag";
   var odsw = 'czatZmieniono();czatRysujPlansze();czatOdswiezPasek()';
   var h = czatPole("Sprawdź, czy kontakt", '<select onchange="czatWarunekRodzaj(this.value)">'+
-    [["tag","ma tag"],["brakTagow","nie ma żadnego z tagów"],["rowne","ma pole równe"],["zawiera","ma pole zawierające"],["wypelnione","ma wypełnione pole"],["puste","ma puste pole"]].map(function(o){
+    [["tag","ma tag"],["brakTagow","nie ma żadnego z tagów"],["kanal","pisze na kanale"],["rowne","ma pole równe"],["zawiera","ma pole zawierające"],["wypelnione","ma wypełnione pole"],["puste","ma puste pole"]].map(function(o){
       return '<option value="'+o[0]+'"'+(r===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join("")+'</select>');
   if(r==="tag") h += czatPole("Tag", '<input type="text" list="czTagiLista" value="'+czatEsc(j.tag||"")+'" onfocus="czatZapamietaj()" oninput="czatK().jesli={tag:this.value.trim()};'+odsw+'">');
   if(r==="brakTagow") h += czatPole("Tagi (przecinkiem)", '<input type="text" list="czTagiLista" value="'+czatEsc((j.brakTagow||[]).join(", "))+'" onfocus="czatZapamietaj()" oninput="czatK().jesli={brakTagow:czatLista(this.value)};'+odsw+'">');
-  if(r!=="tag" && r!=="brakTagow"){
+  if(r==="kanal") h += czatPole("Kanał", '<select onchange="czatZapamietaj();czatK().jesli={kanal:this.value};'+odsw+'"><option value="ig">Instagram</option><option value="fb"'+(j.kanal==="fb"?' selected':'')+'>Messenger</option></select>',
+    'TAK = rozmowa na tym kanale. Przydaje się, gdy tekst różni się między Messengerem a Instagramem.');
+  if(r!=="tag" && r!=="brakTagow" && r!=="kanal"){
     h += czatPole("Pole", '<input type="text" list="czPolaLista" value="'+czatEsc(j.pole||"")+'" onfocus="czatZapamietaj()" oninput="czatK().jesli.pole=this.value.trim();'+odsw+'">'+czatDatalista("czPolaLista", czatPolaAuto()));
     if(r==="rowne" || r==="zawiera") h += czatPole(r==="rowne"?"Równe":"Zawiera tekst", '<input type="text" value="'+czatEsc(j[r]||"")+'" onfocus="czatZapamietaj()" oninput="czatK().jesli[\''+r+'\']=this.value;'+odsw+'">');
   }
@@ -19535,7 +19557,7 @@ function czatPoleAkcji(stare, nowe, wart){
 function czatWarunekRodzaj(r){
   czatZapamietaj();
   var j = czatK().jesli || {}, pole = j.pole || "";
-  czatK().jesli = r==="tag" ? {tag:""} : r==="brakTagow" ? {brakTagow:[]} : r==="rowne" ? {pole:pole, rowne:""} : r==="zawiera" ? {pole:pole, zawiera:""} : r==="puste" ? {pole:pole, puste:true} : {pole:pole, puste:false};
+  czatK().jesli = r==="kanal" ? {kanal:"ig"} : r==="tag" ? {tag:""} : r==="brakTagow" ? {brakTagow:[]} : r==="rowne" ? {pole:pole, rowne:""} : r==="zawiera" ? {pole:pole, zawiera:""} : r==="puste" ? {pole:pole, puste:true} : {pole:pole, puste:false};
   czatZmieniono(); czatOdswiezEdytor();
 }
 function czatOpoznienie(){
@@ -19747,6 +19769,7 @@ function czatRender(){
 function czatPoRenderze(){
   if(czatUI.widok!=="edytor" || !czatUI.auto) return;
   czatRysujPlansze(); czatPodepnijPlansze();
+  if(czatUI._ulozPoRenderze){ czatUI._ulozPoRenderze = false; var a = czatUI.auto; a.uklad = {_start:{x:0,y:0}}; czatUzupelnijUklad(a); czatRysujPlansze(); }
   if(czatUI._dopasowane!==czatUI.auto.id){ czatUI._dopasowane = czatUI.auto.id; czatDopasuj(0.6); }
 }
 
