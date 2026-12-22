@@ -2844,7 +2844,9 @@ function load(){
     state = migrateState(parsed);
   }catch(e){ state = def; }
 }
-function save(){ state._updatedAt = Date.now(); localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); scheduleHabitsBackupPush(); scheduleClientsBackupPush(); scheduleCrmBackupPush(); scheduleFinanceBackupPush(); scheduleClientOpsBackupPush(); scheduleTasksBackupPush(); scheduleDrogaBackupPush(); schedulePostyBackupPush(); }
+// 2026-12-22 — pełna pamięć przeglądarki (limit ok. 5 MB) rzucała tu wyjątek i przerywała wszystko dalej,
+// łącznie z wysłaniem zmian do Firestore. Kopia lokalna jest tylko podręczna — chmura musi dostać zapis.
+function save(){ state._updatedAt = Date.now(); try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }catch(e){ console.error("Zapis w pamięci przeglądarki nie powiódł się:", e); } scheduleHabitsBackupPush(); scheduleClientsBackupPush(); scheduleCrmBackupPush(); scheduleFinanceBackupPush(); scheduleClientOpsBackupPush(); scheduleTasksBackupPush(); scheduleDrogaBackupPush(); schedulePostyBackupPush(); }
 
 /* ================= NAV / SHELL ================= */
 function renderNav(){
@@ -20621,7 +20623,7 @@ import {
   getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut
 } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-auth.js";
 import {
-  getFirestore, doc, setDoc, onSnapshot, getDoc, collection, getDocs, writeBatch
+  initializeFirestore, doc, setDoc, onSnapshot, getDoc, collection, getDocs, writeBatch
 } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
 import {
   getStorage, ref, uploadBytes, getDownloadURL
@@ -20642,7 +20644,9 @@ var ALLOWED_EMAIL = "kontakt.mediadgtal@gmail.com";
 
 var app = initializeApp(firebaseConfig);
 var auth = getAuth(app);
-var db = getFirestore(app);
+// 2026-12-22 — ignoreUndefinedProperties: jedno puste (undefined) pole w dowolnym rekordzie odrzucało
+// CAŁĄ paczkę zapisu (stripUndefinedFields czyści tylko pierwszy poziom rekordu).
+var db = initializeFirestore(app, {ignoreUndefinedProperties: true});
 var storage = getStorage(app);
 var functionsInstance = getFunctions(app, "us-central1");
 window.uploadClientScreenshot = function(file, path){
@@ -20808,6 +20812,10 @@ var pendingPush = false;
 // z własnym przewijaniem (np. Zadania → Miesiąc) skakała na górę. Pomijamy zapis, jeśli treść
 // (bez _updatedAt) jest identyczna z tą, którą serwer już ma (ostatnio wysłana/odebrana).
 var lastMainSyncedJson = null;
+// 2026-12-22 — nowe urządzenie / wyczyszczona przeglądarka miały świeży _updatedAt przy domyślnym stanie,
+// więc wygrywały z serwerem i nadpisywały workspace/damian (m.in. ID arkuszy kopii zapasowych).
+// Tak jak w kolekcjach: pierwszy odczyt = serwer wygrywa, przed nim nic nie wysyłamy.
+var mainHasSyncedOnce = false;
 function mainStateCanonicalJson(obj){
   function canon(v){
     if(v===undefined || typeof v==="function") return undefined;
@@ -20819,6 +20827,7 @@ function mainStateCanonicalJson(obj){
 }
 var crmPushTimer = null;
 var pendingCrmPush = false;
+var crmHasSyncedOnce = false;
 
 // crmContacts rośnie bez ograniczeń (setki/tysiące firm) — trzymamy go poza głównym
 // dokumentem, żeby jego rozmiar nigdy nie blokował zapisu reszty stanu (zadania, posty,
@@ -20864,6 +20873,19 @@ function mainStateForPush(){
 // limit rozmiaru na stałe (nie ma znaczenia do ilu tysięcy kontaktów urośnie baza) i
 // jako efekt uboczny zmniejsza promień rażenia konfliktu przy dwóch jednocześnie
 // otwartych kartach z całego CRM do pojedynczego edytowanego kontaktu.
+// 2026-12-22 — zmiana zrobiona w trakcie zapisu (między wysłaniem a potwierdzeniem) ginęła: po
+// potwierdzeniu zapamiętywaliśmy jako "wysłaną" BIEŻĄCĄ treść rekordu, czyli już z nową, niewysłaną
+// zmianą. Zapamiętujemy treść z chwili wysłania; jeśli nasłuch zdążył wpisać nowszą — nie cofamy jej.
+function wyslaneJson(ids, lastPushedMap, pobierz){
+  return ids.map(function(id){ return {id:id, przed:lastPushedMap[id], json:JSON.stringify(pobierz(id))}; });
+}
+function potwierdzWyslane(wyslane, lastPushedMap){
+  wyslane.forEach(function(w){ if(lastPushedMap[w.id]===w.przed) lastPushedMap[w.id] = w.json; });
+}
+function bladZapisu(gdzie, err){
+  console.error("Firestore batch push ("+gdzie+") nie powiódł się:", err);
+  setSyncStatus("⚠ Część zmian nie zapisała się w chmurze");
+}
 var crmContactsCol = collection(db, "workspace_crm_contacts");
 var crmLastPushed = {}; // id -> JSON.stringify ostatniej wersji faktycznie zapisanej w Firestore
 function crmContactDirtyIds(){
@@ -20902,7 +20924,7 @@ function crmCommitInChunks(ops){
 // nietknięty (nieusuwany) jako historyczna kopia zapasowa na wszelki wypadek.
 function crmMigrateOldDocIfNeeded(){
   getDocs(crmContactsCol).then(function(snap){
-    if(!snap.empty) return;
+    if(!snap.empty || snap.metadata.fromCache) return;
     var oldCrmDocRef = doc(db, "workspace_crm", "damian");
     return getDoc(oldCrmDocRef).then(function(oldSnap){
       if(!oldSnap.exists()) return;
@@ -20975,7 +20997,7 @@ function maybeMigrateTasksFromRemote(oldTasks){
   oldTasks = oldTasks||[];
   if(!oldTasks.length) return;
   getDocs(tasksCol).then(function(snap){
-    if(!snap.empty) return;
+    if(!snap.empty || snap.metadata.fromCache) return;
     console.log("Migracja Zadań: przenoszę "+oldTasks.length+" zadań do workspace_tasks…");
     return tasksCommitInChunks(oldTasks.filter(function(t){return t&&t.id;}).map(function(t){ return {type:"set", id:t.id, data:t}; }))
       .then(function(){ console.log("Migracja Zadań zakończona ("+oldTasks.length+" zadań)."); });
@@ -20998,11 +21020,12 @@ function flushTasksFirestorePush(){
   (window.state.tasks||[]).forEach(function(t){ if(t&&t.id) byId[t.id] = t; });
   var ops = dirtyIds.map(function(id){ return {type:"set", id:id, data:byId[id]}; })
     .concat(removedIds.map(function(id){ return {type:"delete", id:id}; }));
+  var wyslane = wyslaneJson(dirtyIds, tasksLastPushed, function(id){ return byId[id]; });
   tasksCommitInChunks(ops).then(function(){
-    dirtyIds.forEach(function(id){ tasksLastPushed[id] = JSON.stringify(byId[id]); });
+    potwierdzWyslane(wyslane, tasksLastPushed);
     removedIds.forEach(function(id){ delete tasksLastPushed[id]; });
   }).catch(function(err){
-    console.error("Firestore batch push (workspace_tasks) nie powiódł się:", err);
+    bladZapisu("workspace_tasks", err);
   });
 }
 
@@ -21053,7 +21076,7 @@ function maybeMigrateFinanceFromRemote(oldEntries){
   oldEntries = oldEntries||[];
   if(!oldEntries.length) return;
   getDocs(financeCol).then(function(snap){
-    if(!snap.empty) return;
+    if(!snap.empty || snap.metadata.fromCache) return;
     console.log("Migracja Finansów: przenoszę "+oldEntries.length+" wpisów do workspace_finance_entries…");
     return financeCommitInChunks(oldEntries.filter(function(e){return e&&e.id;}).map(function(e){ return {type:"set", id:e.id, data:e}; }))
       .then(function(){ console.log("Migracja Finansów zakończona ("+oldEntries.length+" wpisów)."); });
@@ -21076,11 +21099,12 @@ function flushFinanceFirestorePush(){
   (window.state.financeEntries||[]).forEach(function(e){ if(e&&e.id) byId[e.id] = e; });
   var ops = dirtyIds.map(function(id){ return {type:"set", id:id, data:byId[id]}; })
     .concat(removedIds.map(function(id){ return {type:"delete", id:id}; }));
+  var wyslane = wyslaneJson(dirtyIds, financeLastPushed, function(id){ return byId[id]; });
   financeCommitInChunks(ops).then(function(){
-    dirtyIds.forEach(function(id){ financeLastPushed[id] = JSON.stringify(byId[id]); });
+    potwierdzWyslane(wyslane, financeLastPushed);
     removedIds.forEach(function(id){ delete financeLastPushed[id]; });
   }).catch(function(err){
-    console.error("Firestore batch push (workspace_finance_entries) nie powiódł się:", err);
+    bladZapisu("workspace_finance_entries", err);
   });
 }
 
@@ -21128,7 +21152,7 @@ function maybeMigrateHabitsFromRemote(oldHabits){
   oldHabits = oldHabits||[];
   if(!oldHabits.length) return;
   getDocs(habitsCol).then(function(snap){
-    if(!snap.empty) return;
+    if(!snap.empty || snap.metadata.fromCache) return;
     console.log("Migracja Nawyków: przenoszę "+oldHabits.length+" nawyków do workspace_habits…");
     return habitsCommitInChunks(oldHabits.filter(function(h){return h&&h.id;}).map(function(h){ return {type:"set", id:h.id, data:h}; }))
       .then(function(){ console.log("Migracja Nawyków zakończona ("+oldHabits.length+" nawyków)."); });
@@ -21151,11 +21175,12 @@ function flushHabitsFirestorePush(){
   (window.state.habits||[]).forEach(function(h){ if(h&&h.id) byId[h.id] = h; });
   var ops = dirtyIds.map(function(id){ return {type:"set", id:id, data:byId[id]}; })
     .concat(removedIds.map(function(id){ return {type:"delete", id:id}; }));
+  var wyslane = wyslaneJson(dirtyIds, habitsLastPushed, function(id){ return byId[id]; });
   habitsCommitInChunks(ops).then(function(){
-    dirtyIds.forEach(function(id){ habitsLastPushed[id] = JSON.stringify(byId[id]); });
+    potwierdzWyslane(wyslane, habitsLastPushed);
     removedIds.forEach(function(id){ delete habitsLastPushed[id]; });
   }).catch(function(err){
-    console.error("Firestore batch push (workspace_habits) nie powiódł się:", err);
+    bladZapisu("workspace_habits", err);
   });
 }
 
@@ -21199,7 +21224,7 @@ function maybeMigratePostsFromRemote(oldPosts){
   oldPosts = oldPosts||[];
   if(!oldPosts.length) return;
   getDocs(postsCol).then(function(snap){
-    if(!snap.empty) return;
+    if(!snap.empty || snap.metadata.fromCache) return;
     console.log("Migracja Postów: przenoszę "+oldPosts.length+" postów do workspace_posts…");
     return postsCommitInChunks(oldPosts.filter(function(p){return p&&p.id;}).map(function(p){ return {type:"set", id:p.id, data:p}; }))
       .then(function(){ console.log("Migracja Postów zakończona ("+oldPosts.length+" postów)."); });
@@ -21222,11 +21247,12 @@ function flushPostsFirestorePush(){
   (window.state.posts||[]).forEach(function(p){ if(p&&p.id) byId[p.id] = p; });
   var ops = dirtyIds.map(function(id){ return {type:"set", id:id, data:byId[id]}; })
     .concat(removedIds.map(function(id){ return {type:"delete", id:id}; }));
+  var wyslane = wyslaneJson(dirtyIds, postsLastPushed, function(id){ return byId[id]; });
   return postsCommitInChunks(ops).then(function(){
-    dirtyIds.forEach(function(id){ postsLastPushed[id] = JSON.stringify(byId[id]); });
+    potwierdzWyslane(wyslane, postsLastPushed);
     removedIds.forEach(function(id){ delete postsLastPushed[id]; });
   }).catch(function(err){
-    console.error("Firestore batch push (workspace_posts) nie powiódł się:", err);
+    bladZapisu("workspace_posts", err);
   });
 }
 
@@ -21276,7 +21302,7 @@ function maybeMigrateDrogaFromRemote(oldDroga){
   var keys = Object.keys(oldDroga);
   if(!keys.length) return;
   getDocs(drogaCol).then(function(snap){
-    if(!snap.empty) return;
+    if(!snap.empty || snap.metadata.fromCache) return;
     console.log("Migracja Drogi: przenoszę "+keys.length+" pól do workspace_droga…");
     return drogaCommitInChunks(keys.map(function(k){ return {type:"set", id:k, data:oldDroga[k]}; }))
       .then(function(){ console.log("Migracja Drogi zakończona ("+keys.length+" pól)."); });
@@ -21297,11 +21323,12 @@ function flushDrogaFirestorePush(){
   if(!dirtyKeys.length && !removedKeys.length) return;
   var ops = dirtyKeys.map(function(k){ return {type:"set", id:k, data:window.state.droga[k]}; })
     .concat(removedKeys.map(function(k){ return {type:"delete", id:k}; }));
+  var wyslane = wyslaneJson(dirtyKeys, drogaLastPushed, function(k){ return window.state.droga[k]; });
   drogaCommitInChunks(ops).then(function(){
-    dirtyKeys.forEach(function(k){ drogaLastPushed[k] = JSON.stringify(window.state.droga[k]); });
+    potwierdzWyslane(wyslane, drogaLastPushed);
     removedKeys.forEach(function(k){ delete drogaLastPushed[k]; });
   }).catch(function(err){
-    console.error("Firestore batch push (workspace_droga) nie powiódł się:", err);
+    bladZapisu("workspace_droga", err);
   });
 }
 
@@ -21334,7 +21361,9 @@ function stripUndefinedFields(obj){
 // zadania, klientów, finanse i drogę. Pierwszy snapshot = serwer zawsze wygrywa (tak jak przed
 // 23.09); ochrona niezapisanych edycji działa dopiero od drugiego snapshotu.
 var snapshotSyncedMaps = new WeakSet();
-function mergeSnapshotArray(snap, currentArray, lastPushedMap){
+// 2026-12-22 — czekaNaZapis: rekord usunięty lokalnie, którego usunięcie jeszcze nie poszło (debounce
+// 500ms), nie może wrócić na listę tylko dlatego, że w tym oknie przyszła zmiana z innego urządzenia.
+function mergeSnapshotArray(snap, currentArray, lastPushedMap, czekaNaZapis){
   var firstSync = !snapshotSyncedMaps.has(lastPushedMap);
   snapshotSyncedMaps.add(lastPushedMap);
   var currentById = {};
@@ -21347,8 +21376,10 @@ function mergeSnapshotArray(snap, currentArray, lastPushedMap){
   var seen = {};
   snap.forEach(function(d){
     var data = d.data();
+    var usunietyLokalnie = !firstSync && czekaNaZapis && lastPushedMap[d.id]!==undefined && !currentById[d.id];
     lastPushedMap[d.id] = JSON.stringify(data);
     seen[d.id] = true;
+    if(usunietyLokalnie) return;
     arr.push(dirty[d.id] ? currentById[d.id] : data);
   });
   Object.keys(currentById).forEach(function(id){
@@ -21418,7 +21449,7 @@ function makeIdListFirestoreSync(collectionName, getArray, setArray){
     oldItems = oldItems||[];
     if(!oldItems.length) return;
     getDocs(col).then(function(snap){
-      if(!snap.empty) return;
+      if(!snap.empty || snap.metadata.fromCache) return;
       console.log("Migracja "+collectionName+": przenoszę "+oldItems.length+" rekordów…");
       return commitInChunks(oldItems.filter(function(it){return it&&it.id;}).map(function(it){ return {type:"set", id:it.id, data:it}; }))
         .then(function(){ console.log("Migracja "+collectionName+" zakończona ("+oldItems.length+")."); });
@@ -21441,11 +21472,12 @@ function makeIdListFirestoreSync(collectionName, getArray, setArray){
     (getArray()||[]).forEach(function(item){ if(item&&item.id) byId[item.id] = item; });
     var ops = dirty.map(function(id){ return {type:"set", id:id, data:byId[id]}; })
       .concat(removed.map(function(id){ return {type:"delete", id:id}; }));
+    var wyslane = wyslaneJson(dirty, lastPushed, function(id){ return byId[id]; });
     commitInChunks(ops).then(function(){
-      dirty.forEach(function(id){ lastPushed[id] = JSON.stringify(byId[id]); });
+      potwierdzWyslane(wyslane, lastPushed);
       removed.forEach(function(id){ delete lastPushed[id]; });
     }).catch(function(err){
-      console.error("Firestore batch push ("+collectionName+") nie powiódł się:", err);
+      bladZapisu(collectionName, err);
     });
   }
   function onSnapshotSync(snap){
@@ -21467,8 +21499,10 @@ function makeIdListFirestoreSync(collectionName, getArray, setArray){
     var seen = {};
     snap.forEach(function(d){
       var data = d.data();
+      var usunietyLokalnie = hasSyncedOnce && pending && lastPushed[d.id]!==undefined && !currentById[d.id];
       lastPushed[d.id] = JSON.stringify(data);
       seen[d.id] = true;
+      if(usunietyLokalnie) return; // patrz mergeSnapshotArray (2026-12-22)
       arr.push(dirty[d.id] ? currentById[d.id] : data);
     });
     Object.keys(currentById).forEach(function(id){
@@ -21691,7 +21725,7 @@ function makeFieldMapFirestoreSync(collectionName, getObj, setObj){
     var keys = Object.keys(oldObj);
     if(!keys.length) return;
     getDocs(col).then(function(snap){
-      if(!snap.empty) return;
+      if(!snap.empty || snap.metadata.fromCache) return;
       console.log("Migracja "+collectionName+": przenoszę "+keys.length+" pól…");
       return commitInChunks(keys.map(function(k){ return {type:"set", id:k, data:oldObj[k]}; }))
         .then(function(){ console.log("Migracja "+collectionName+" zakończona ("+keys.length+" pól)."); });
@@ -21713,11 +21747,12 @@ function makeFieldMapFirestoreSync(collectionName, getObj, setObj){
     var obj = getObj()||{};
     var ops = dirty.map(function(k){ return {type:"set", id:k, data:obj[k]}; })
       .concat(removed.map(function(k){ return {type:"delete", id:k}; }));
+    var wyslane = wyslaneJson(dirty, lastPushed, function(k){ return obj[k]; });
     commitInChunks(ops).then(function(){
-      dirty.forEach(function(k){ lastPushed[k] = JSON.stringify(obj[k]); });
+      potwierdzWyslane(wyslane, lastPushed);
       removed.forEach(function(k){ delete lastPushed[k]; });
     }).catch(function(err){
-      console.error("Firestore batch push ("+collectionName+") nie powiódł się:", err);
+      bladZapisu(collectionName, err);
     });
   }
   function onSnapshotSync(snap){
@@ -21892,6 +21927,7 @@ function scheduleFirestorePush(){
 }
 function flushPush(){
   if(!pendingPush) return Promise.resolve();
+  if(!mainHasSyncedOnce) return Promise.resolve();
   if(pushTimer){ clearTimeout(pushTimer); pushTimer = null; }
   pendingPush = false;
   var docRef = doc(db, "workspace", "damian");
@@ -21942,6 +21978,7 @@ function scheduleCrmFirestorePush(){
 }
 function flushCrmFirestorePush(){
   if(!pendingCrmPush) return;
+  if(!crmHasSyncedOnce) return; // 2026-12-22: jak w Zadaniach — bez tego stara karta wypychała całą swoją (nieaktualną) bazę kontaktów, zanim dostała świeżą
   if(crmPushTimer){ clearTimeout(crmPushTimer); crmPushTimer = null; }
   pendingCrmPush = false;
   var dirtyIds = crmContactDirtyIds();
@@ -21951,11 +21988,12 @@ function flushCrmFirestorePush(){
   (window.state.crmContacts||[]).forEach(function(c){ if(c&&c.id) byId[c.id] = c; });
   var ops = dirtyIds.map(function(id){ return {type:"set", id:id, data:byId[id]}; })
     .concat(removedIds.map(function(id){ return {type:"delete", id:id}; }));
+  var wyslane = wyslaneJson(dirtyIds, crmLastPushed, function(id){ return byId[id]; });
   crmCommitInChunks(ops).then(function(){
-    dirtyIds.forEach(function(id){ crmLastPushed[id] = JSON.stringify(byId[id]); });
+    potwierdzWyslane(wyslane, crmLastPushed);
     removedIds.forEach(function(id){ delete crmLastPushed[id]; });
   }).catch(function(err){
-    console.error("Firestore batch push (workspace_crm_contacts) nie powiódł się:", err);
+    bladZapisu("workspace_crm_contacts", err);
   });
 }
 // Zabezpieczenie przed cichym nadpisaniem świeższych danych z chmury nieaktualnym stanem
@@ -21998,6 +22036,22 @@ document.addEventListener("visibilitychange", function(){
 });
 window.addEventListener("pagehide", function(){ flushPush(); flushCrmFirestorePush(); flushTasksFirestorePush(); flushFinanceFirestorePush(); flushHabitsFirestorePush(); flushPostsFirestorePush(); flushDrogaFirestorePush(); flushClientOpsFirestorePush(); flushClientsFirestorePush(); flushFbAuthFirestorePush(); flushDebtsFirestorePush(); flushCreditCardTxFirestorePush(); flushContentCalendarFirestorePush(); flushHaslaFirestorePush(); flushAuditsFirestorePush(); flushNotificationsFirestorePush(); flushT4aClientsFirestorePush(); flushEventsFirestorePush(); flushBirthdaysFirestorePush(); flushImieninyFirestorePush(); flushAgentRequestsFirestorePush(); flushClientMapPinsFirestorePush(); flushCeoFirestorePush(); flushConfigFirestorePush(); flushHabitReportsFirestorePush(); flushHabitCalcValuesFirestorePush(); flushHabitsBackupPush(); flushClientsBackupPush(); flushCrmBackupPush(); flushFinanceBackupPush(); flushClientOpsBackupPush(); flushTasksBackupPush(); flushDrogaBackupPush(); flushPostyBackupPush(); });
 
+// 2026-12-22 — bez internetu Firestore od razu zgłasza PUSTY odczyt "z pamięci podręcznej" (fromCache),
+// nieodróżnialny od pustej bazy: aplikacja kasowała wtedy lokalny podgląd wszystkich danych, a dokument
+// główny uznawała za nieistniejący i po powrocie sieci nadpisywała go swoim stanem. Do pierwszego
+// prawdziwego odczytu z serwera czekamy; potem działa jak zwykły onSnapshot (bez zmian samych metadanych).
+function sluchajSerwera(ref, dalej, blad){
+  var bylSerwer = false, ostatni = null;
+  return onSnapshot(ref, {includeMetadataChanges:true}, function(snap){
+    var json = snap.docChanges ? null : JSON.stringify(snap.data());
+    if(!bylSerwer){
+      if(snap.metadata.fromCache) return;
+      bylSerwer = true;
+    } else if(snap.docChanges ? !snap.docChanges().length : json===ostatni) return;
+    ostatni = json;
+    dalej(snap);
+  }, blad);
+}
 function startSync(){
   var originalSave = window.save;
   window.save = function(){
@@ -22005,7 +22059,9 @@ function startSync(){
     scheduleFirestorePush();
   };
   var docRef = doc(db, "workspace", "damian");
-  unsubscribeSnapshot = onSnapshot(docRef, function(snap){
+  unsubscribeSnapshot = sluchajSerwera(docRef, function(snap){
+    var pierwszyOdczyt = !mainHasSyncedOnce;
+    mainHasSyncedOnce = true;
     if(snap.exists()){
       var remote = snap.data();
       lastMainSyncedJson = mainStateCanonicalJson(remote);
@@ -22057,7 +22113,7 @@ function startSync(){
       if(!configMigrationChecked){ configMigrationChecked = true; maybeMigrateConfigFromRemote(remote); }
       if(!habitReportsMigrationChecked){ habitReportsMigrationChecked = true; maybeMigrateHabitReportsFromRemote(remote.habitReports); }
       if(!habitCalcValuesMigrationChecked){ habitCalcValuesMigrationChecked = true; maybeMigrateHabitCalcValuesFromRemote(remote.habitCalcValues); }
-      if((remote._updatedAt||0) < (window.state._updatedAt||0)){
+      if(!pierwszyOdczyt && (remote._updatedAt||0) < (window.state._updatedAt||0)){
         // Serwer ma starszą wersję niż to, co jest lokalnie (np. odświeżenie strony
         // tuż po zapisie, zanim push zdążył dojść) — nie nadpisuj świeższych lokalnych
         // danych, tylko dopchnij je ponownie do serwera.
@@ -22133,7 +22189,7 @@ function startSync(){
       // osobnej kolekcji workspace_clients), więc ten warunek był PRAWDZIWY przy KAŻDYM
       // zapisie. Bezpieczny fallback to pusta struktura, tak jak przy tasks/financeEntries/
       // posts/habits/crmContacts (patrz linijki wyżej) — prawdziwe dane i tak przychodzą z
-      // osobnego nasłuchu onSnapshot(clientsSync.col).
+      // osobnego nasłuchu sluchajSerwera(clientsSync.col).
       window.state.clientsMonthly = keepClients||{};
       window.state.fbAuth = keepFbAuth||null;
       originalSave();
@@ -22150,16 +22206,17 @@ function startSync(){
   });
 
   crmMigrateOldDocIfNeeded();
-  unsubscribeCrmSnapshot = onSnapshot(crmContactsCol, function(snap){
-    window.state.crmContacts = mergeSnapshotArray(snap, window.state.crmContacts, crmLastPushed);
+  unsubscribeCrmSnapshot = sluchajSerwera(crmContactsCol, function(snap){
+    window.state.crmContacts = mergeSnapshotArray(snap, window.state.crmContacts, crmLastPushed, pendingCrmPush);
+    crmHasSyncedOnce = true;
     originalSave();
     if(window.renderAll) window.renderAll();
   }, function(err){
     console.error("Firestore onSnapshot (workspace_crm_contacts) error:", err);
   });
 
-  unsubscribeTasksSnapshot = onSnapshot(tasksCol, function(snap){
-    window.state.tasks = mergeSnapshotArray(snap, window.state.tasks, tasksLastPushed);
+  unsubscribeTasksSnapshot = sluchajSerwera(tasksCol, function(snap){
+    window.state.tasks = mergeSnapshotArray(snap, window.state.tasks, tasksLastPushed, pendingTasksPush);
     tasksHasSyncedOnce = true;
     // 2026-08-25 — fixupTaskSeedContamination20260824() (jednorazowa naprawa z dnia
     // incydentu) NIGDY nie miała zabezpieczenia "uruchom tylko raz" — odpalała się przy
@@ -22177,8 +22234,8 @@ function startSync(){
     console.error("Firestore onSnapshot (workspace_tasks) error:", err);
   });
 
-  unsubscribeFinanceSnapshot = onSnapshot(financeCol, function(snap){
-    window.state.financeEntries = mergeSnapshotArray(snap, window.state.financeEntries, financeLastPushed);
+  unsubscribeFinanceSnapshot = sluchajSerwera(financeCol, function(snap){
+    window.state.financeEntries = mergeSnapshotArray(snap, window.state.financeEntries, financeLastPushed, pendingFinancePush);
     financeHasSyncedOnce = true;
     // 2026-08-24 — sprzątanie jednorazowe: pierwsze uruchomienie financeForceSyncTwoWay
     // (zanim wykluczało zakładki DŁUGI/KARTA KREDYTOWA z arkusza Finansów) wciągnęło z nich
@@ -22194,8 +22251,8 @@ function startSync(){
     console.error("Firestore onSnapshot (workspace_finance_entries) error:", err);
   });
 
-  unsubscribeHabitsSnapshot = onSnapshot(habitsCol, function(snap){
-    var arr = mergeSnapshotArray(snap, window.state.habits, habitsLastPushed);
+  unsubscribeHabitsSnapshot = sluchajSerwera(habitsCol, function(snap){
+    var arr = mergeSnapshotArray(snap, window.state.habits, habitsLastPushed, pendingHabitsPush);
     // 2026-08-25 — od migracji na workspace_habits (352e74f) kolejność wynikała z tego, jak
     // Firestore akurat zwrócił dokumenty (efektywnie po ID), nie z tego, w jakiej kolejności
     // Damian je kiedyś ułożył — stąd zauważona "przypadkowa" kolejność w widoku Nawyki.
@@ -22214,8 +22271,8 @@ function startSync(){
     console.error("Firestore onSnapshot (workspace_habits) error:", err);
   });
 
-  unsubscribePostsSnapshot = onSnapshot(postsCol, function(snap){
-    window.state.posts = mergeSnapshotArray(snap, window.state.posts, postsLastPushed);
+  unsubscribePostsSnapshot = sluchajSerwera(postsCol, function(snap){
+    window.state.posts = mergeSnapshotArray(snap, window.state.posts, postsLastPushed, pendingPostsPush);
     postsHasSyncedOnce = true;
     originalSave();
     if(window.renderAll) window.renderAll();
@@ -22223,7 +22280,7 @@ function startSync(){
     console.error("Firestore onSnapshot (workspace_posts) error:", err);
   });
 
-  unsubscribeDrogaSnapshot = onSnapshot(drogaCol, function(snap){
+  unsubscribeDrogaSnapshot = sluchajSerwera(drogaCol, function(snap){
     window.state.droga = mergeSnapshotObject(snap, window.state.droga, drogaLastPushed);
     drogaHasSyncedOnce = true;
     originalSave();
@@ -22232,43 +22289,43 @@ function startSync(){
     console.error("Firestore onSnapshot (workspace_droga) error:", err);
   });
 
-  unsubscribeClientOpsClientsSnapshot = onSnapshot(clientOpsClientsSync.col, function(snap){
+  unsubscribeClientOpsClientsSnapshot = sluchajSerwera(clientOpsClientsSync.col, function(snap){
     clientOpsClientsSync.onSnapshotSync(snap);
     originalSave();
     if(window.renderAll) window.renderAll();
   }, function(err){ console.error("Firestore onSnapshot (workspace_client_ops_clients) error:", err); });
 
-  unsubscribeClientOpsTasksSnapshot = onSnapshot(clientOpsTasksSync.col, function(snap){
+  unsubscribeClientOpsTasksSnapshot = sluchajSerwera(clientOpsTasksSync.col, function(snap){
     clientOpsTasksSync.onSnapshotSync(snap);
     originalSave();
     if(window.renderAll) window.renderAll();
   }, function(err){ console.error("Firestore onSnapshot (workspace_client_ops_tasks) error:", err); });
 
-  unsubscribeClientOpsHistoriaSnapshot = onSnapshot(clientOpsHistoriaSync.col, function(snap){
+  unsubscribeClientOpsHistoriaSnapshot = sluchajSerwera(clientOpsHistoriaSync.col, function(snap){
     clientOpsHistoriaSync.onSnapshotSync(snap);
     originalSave();
     if(window.renderAll) window.renderAll();
   }, function(err){ console.error("Firestore onSnapshot (workspace_client_ops_historia) error:", err); });
 
-  unsubscribeClientOpsWynikiSnapshot = onSnapshot(clientOpsWynikiSync.col, function(snap){
+  unsubscribeClientOpsWynikiSnapshot = sluchajSerwera(clientOpsWynikiSync.col, function(snap){
     clientOpsWynikiSync.onSnapshotSync(snap);
     originalSave();
     if(window.renderAll) window.renderAll();
   }, function(err){ console.error("Firestore onSnapshot (workspace_client_ops_wyniki) error:", err); });
 
-  unsubscribeClientOpsPlatnosciSnapshot = onSnapshot(clientOpsPlatnosciSync.col, function(snap){
+  unsubscribeClientOpsPlatnosciSnapshot = sluchajSerwera(clientOpsPlatnosciSync.col, function(snap){
     clientOpsPlatnosciSync.onSnapshotSync(snap);
     originalSave();
     if(window.renderAll) window.renderAll();
   }, function(err){ console.error("Firestore onSnapshot (workspace_client_ops_platnosci) error:", err); });
 
-  unsubscribeClientOpsScreenshotsSnapshot = onSnapshot(clientOpsScreenshotsSync.col, function(snap){
+  unsubscribeClientOpsScreenshotsSnapshot = sluchajSerwera(clientOpsScreenshotsSync.col, function(snap){
     clientOpsScreenshotsSync.onSnapshotSync(snap);
     originalSave();
     if(window.renderAll) window.renderAll();
   }, function(err){ console.error("Firestore onSnapshot (workspace_client_ops_screenshots) error:", err); });
 
-  unsubscribeClientsSnapshot = onSnapshot(clientsSync.col, function(snap){
+  unsubscribeClientsSnapshot = sluchajSerwera(clientsSync.col, function(snap){
     clientsSync.onSnapshotSync(snap);
     originalSave();
     if(window.renderAll) window.renderAll();
@@ -22285,14 +22342,14 @@ function startSync(){
     ["habit_calc_values", habitCalcValuesSync]
   ].forEach(function(pair){
     var label = pair[0], sync = pair[1];
-    onSnapshot(sync.col, function(snap){
+    sluchajSerwera(sync.col, function(snap){
       sync.onSnapshotSync(snap);
       originalSave();
       if(window.renderAll) window.renderAll();
     }, function(err){ console.error("Firestore onSnapshot (workspace_"+label+") error:", err); });
   });
 
-  unsubscribeFbAuthSnapshot = onSnapshot(fbAuthDocRef, function(snap){
+  unsubscribeFbAuthSnapshot = sluchajSerwera(fbAuthDocRef, function(snap){
     var data = snap.exists() ? snap.data() : null;
     var remoteFbAuth = (data && data.accessToken) ? data : null;
     // 2026-08-25 — znaleziony na żywo wyścig: to pierwsze zdarzenie onSnapshot (dokument
@@ -22370,7 +22427,7 @@ function startSync(){
         window.state.clientOps = keepClientOps||def.clientOps;
         // 2026-09-10 — brakowało tu w ogóle clientsMonthly (jedyne miejsce, gdzie ten
         // moduł nie był przywracany z pamięci) — patrz identyczna poprawka i pełne
-        // wyjaśnienie w onSnapshot(docRef,...) wyżej. Ta sama ochrona dodana teraz dla
+        // wyjaśnienie w sluchajSerwera(docRef,...) wyżej. Ta sama ochrona dodana teraz dla
         // reszty dokończonej migracji, żeby to miejsce nie zostało znowu jedynym wyjątkiem.
         window.state.clientsMonthly = keepClients||{};
         window.state.fbAuth = keepFbAuth||null;
