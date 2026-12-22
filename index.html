@@ -5663,7 +5663,7 @@ function ensureFfmpeg(){
 }
 function videoParseSilenceLog(text){
   var starts = [], ends = [], m;
-  var startRe = /silence_start:\s*([0-9.]+)/g;
+  var startRe = /silence_start:\s*(-?[0-9.]+)/g; // bywa ujemny (np. -0.05) — bez minusa pary początek/koniec się rozjeżdżały
   var endRe = /silence_end:\s*([0-9.]+)/g;
   while((m = startRe.exec(text))) starts.push(parseFloat(m[1]));
   while((m = endRe.exec(text))) ends.push(parseFloat(m[1]));
@@ -5685,6 +5685,13 @@ function videoComputeKeepSegments(silences, duration, paddingSec){
   if(cursor < duration) keep.push([cursor, duration]);
   return keep.filter(function(k){ return (k[1]-k[0]) > 0.05; });
 }
+// 2026-12-23 — ffmpeg.exec nie zgłasza błędu, tylko zwraca kod; wynik poprzedniej operacji zostawał pod tą samą nazwą
+// i trafiał do historii jako „nowy”. Kasuj stary plik przed startem i sprawdzaj kod.
+function videoExecDoPliku(ffmpeg, args, plik){
+  return ffmpeg.deleteFile(plik).catch(function(){}).then(function(){ return ffmpeg.exec(args.concat([plik])); }).then(function(kod){
+    if(kod!==0) throw new Error("silnik wideo nie poradził sobie z tym plikiem (kod "+kod+").");
+  });
+}
 function videoCutSilence(thresholdDb, minSilenceMs, paddingMs){
   thresholdDb = thresholdDb || -30;
   var minSilenceSec = (minSilenceMs || 500)/1000;
@@ -5703,7 +5710,8 @@ function videoCutSilence(thresholdDb, minSilenceMs, paddingMs){
       var silences = videoParseSilenceLog(__ffmpegLogBuffer.join("\n"));
       var duration = videoEditor.previewDuration || 0;
       var keepSegments = videoComputeKeepSegments(silences, duration, paddingSec);
-      if(!keepSegments.length){
+      if(!duration) throw new Error("Wideo jeszcze się wczytuje — spróbuj za chwilę.");
+      if(!keepSegments.length || (keepSegments.length===1 && keepSegments[0][0]===0 && keepSegments[0][1]===duration)){
         throw new Error("Nie wykryto ciszy do wycięcia w tym nagraniu (przy tym progu czułości).");
       }
       videoSetStatus("Wycinam ciszę ("+keepSegments.length+" zachowanych fragmentów)…", true);
@@ -5712,15 +5720,15 @@ function videoCutSilence(thresholdDb, minSilenceMs, paddingMs){
       keepSegments.forEach(function(seg, i){
         var segName = "seg"+i+".mp4";
         chain = chain.then(function(){
-          return ffmpeg.exec(["-i", inName, "-ss", String(seg[0]), "-to", String(seg[1]),
-            "-c:v","libx264","-preset","ultrafast","-crf","23","-pix_fmt","yuv420p","-c:a","aac", segName]);
+          return videoExecDoPliku(ffmpeg, ["-i", inName, "-ss", String(seg[0]), "-to", String(seg[1]),
+            "-c:v","libx264","-preset","ultrafast","-crf","23","-pix_fmt","yuv420p","-c:a","aac"], segName);
         });
         concatList.push("file '"+segName+"'");
       });
       return chain.then(function(){
         return ffmpeg.writeFile("concat.txt", new TextEncoder().encode(concatList.join("\n")));
       }).then(function(){
-        return ffmpeg.exec(["-f","concat","-safe","0","-i","concat.txt","-c","copy","out.mp4"]);
+        return videoExecDoPliku(ffmpeg, ["-f","concat","-safe","0","-i","concat.txt","-c","copy"], "out.mp4");
       }).then(function(){
         return ffmpeg.readFile("out.mp4");
       }).then(function(data){
@@ -5752,7 +5760,7 @@ function ensureCaptionFont(){
   }).then(function(loaded){
     document.fonts.add(loaded);
     return true;
-  });
+  }).catch(function(err){ __captionFontLoadPromise = null; throw err; }); // chwilowy brak sieci nie blokuje do przeładowania strony
   return __captionFontLoadPromise;
 }
 function videoCaptionMeasureCtx(fontSize){
@@ -5802,7 +5810,7 @@ function ensureWhisperPipeline(){
         }
       }
     });
-  });
+  }).catch(function(err){ __whisperPipelinePromise = null; throw err; });
   return __whisperPipelinePromise;
 }
 function videoParseResolutionLog(text){
@@ -5818,7 +5826,7 @@ function videoExtractAudioForTranscription(){
       return ffmpeg.writeFile(inName, new Uint8Array(buf));
     }).then(function(){
       __ffmpegLogBuffer.length = 0;
-      return ffmpeg.exec(["-i", inName, "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", "capaudio.wav"]);
+      return videoExecDoPliku(ffmpeg, ["-i", inName, "-vn", "-ac", "1", "-ar", "16000", "-f", "wav"], "capaudio.wav");
     }).then(function(){
       // ffmpeg always logs the input's full stream info (incl. video resolution) on startup,
       // even though this pass only extracts audio — parse it here instead of trusting the DOM
@@ -5858,7 +5866,7 @@ function videoFixDegenerateTimestamps(words, dur){
 function videoTranscribe(){
   if(!videoEditor.history.length || videoEditor.processing) return;
   videoSetStatus("Wczytuję silnik wideo i wyodrębniam ścieżkę dźwiękową…", true);
-  Promise.all([videoExtractAudioForTranscription(), ensureCaptionFont()]).then(function(results){
+  return Promise.all([videoExtractAudioForTranscription(), ensureCaptionFont()]).then(function(results){
     var audioData = results[0];
     var videoW = audioData.videoW || 1080;
     var videoH = audioData.videoH || 1920;
@@ -6123,7 +6131,7 @@ function videoCaptionsClear(){
   videoRerenderCaptionsPanel(had);
 }
 function ffDrawtextEscape(s){
-  return String(s).replace(/\\/g,"\\\\\\\\").replace(/:/g,"\\:").replace(/'/g,"’").replace(/%/g,"\\%");
+  return String(s).replace(/\\/g,"\\\\").replace(/:/g,"\\:").replace(/'/g,"’"); // z expansion=none (niżej) znak % jest zwykłym znakiem — wcześniej napis z % znikał
 }
 function videoHexToFfColor(hex){
   var h = (hex||"#ffffff").replace("#","");
@@ -6144,7 +6152,7 @@ function videoBuildCaptionFilter(captions, videoW, videoH){
     var textWidth = ctx.measureText(text).width;
     var x = Math.round((videoW-textWidth)/2);
     var txt = ffDrawtextEscape(text);
-    filters.push("drawtext=fontfile=mdgtalcaption.ttf:text='"+txt+"':fontsize="+fontSize+":fontcolor="+textColor+":borderw=6:bordercolor=black@0.85:x="+x+":y="+y+":enable='between(t,"+group.start+","+group.end+")'");
+    filters.push("drawtext=fontfile=mdgtalcaption.ttf:expansion=none:text='"+txt+"':fontsize="+fontSize+":fontcolor="+textColor+":borderw=6:bordercolor=black@0.85:x="+x+":y="+y+":enable='between(t,"+group.start+","+group.end+")'");
   });
   return filters.join(",");
 }
@@ -6154,8 +6162,9 @@ function videoBurnCaptions(){
   var inName = "burnin"+videoEditor.inputExt;
   // reuse the exact resolution the captions were grouped/positioned against (probed via ffmpeg at
   // transcription time) rather than the DOM <video> element, which may not have loaded metadata yet.
-  var videoW = videoEditor.captionVideoW || 1080;
-  var videoH = videoEditor.captionVideoH || 1920;
+  var podglad = document.getElementById("videoPreviewEl") || {}; // napisy dodane tylko ręcznie nie mają zapisanych wymiarów
+  var videoW = videoEditor.captionVideoW || podglad.videoWidth || 1080;
+  var videoH = videoEditor.captionVideoH || podglad.videoHeight || 1920;
   var wordCount = videoEditor.captions.reduce(function(n,g){ return n+g.words.length; }, 0);
   videoSetStatus("Wczytuję silnik wideo…", true);
   ensureCaptionFont().then(function(){
@@ -6168,7 +6177,7 @@ function videoBurnCaptions(){
     }).then(function(){
       var vf = videoBuildCaptionFilter(videoEditor.captions, videoW, videoH);
       videoSetStatus("Wypalam napisy w wideo ("+wordCount+" słów)… to może potrwać dłużej niż inne operacje.", true);
-      return ffmpeg.exec(["-i", inName, "-vf", vf, "-c:v","libx264","-preset","ultrafast","-crf","23","-pix_fmt","yuv420p","-c:a","copy","burnout.mp4"]);
+      return videoExecDoPliku(ffmpeg, ["-i", inName, "-vf", vf, "-c:v","libx264","-preset","ultrafast","-crf","23","-pix_fmt","yuv420p","-c:a","copy"], "burnout.mp4");
     }).then(function(){
       return ffmpeg.readFile("burnout.mp4");
     }).then(function(data){
@@ -6186,7 +6195,8 @@ function videoExecuteAction(action){
     return videoCutSilence(action.threshold_db, action.min_silence_ms, action.padding_ms);
   }
   if(action.type==="add_captions"){
-    return videoTranscribe();
+    videoEditor.processing = false; // ustawione przez „Analizuję polecenie…” — inaczej videoTranscribe od razu kończy bez napisów
+    return Promise.resolve(videoTranscribe()).then(function(){ if(videoEditor.statusIsError) throw new Error(videoEditor.statusMsg.replace(/^Błąd transkrypcji: /, "")); });
   }
   return Promise.resolve();
 }
