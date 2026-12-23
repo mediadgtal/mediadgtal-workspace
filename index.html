@@ -21076,6 +21076,20 @@ function mainStateCanonicalJson(obj){
   }
   return canon(obj);
 }
+// 2026-12-23 — o tym, czyj dokument główny jest nowszy, decydował zegar (_updatedAt), a ten podbija KAŻDY zapis
+// lokalny, także sam odbiór zmiany w dowolnej kolekcji. Karta uznawała więc cudzą zmianę za starszą i odsyłała
+// na serwer swoją starą wersję (ginęły m.in. ID arkuszy kopii). Teraz porównujemy pole po polu z ostatnią wspólną
+// wersją: zostają lokalne tylko pola zmienione tutaj i jeszcze niewysłane, reszta jest z serwera.
+function zachowajNiewyslanePola(remote, wspolnaJson){
+  if(!wspolnaJson) return false;
+  var wspolna = JSON.parse(wspolnaJson), lokalne = mainStateForPush(), zostaly = false;
+  Object.keys(Object.assign({}, wspolna, lokalne)).forEach(function(k){
+    if(k==="_updatedAt" || mainStateCanonicalJson(lokalne[k])===mainStateCanonicalJson(wspolna[k])) return;
+    if(!(k in lokalne)) return;
+    if(mainStateCanonicalJson(lokalne[k])!==mainStateCanonicalJson(remote[k])){ remote[k] = lokalne[k]; zostaly = true; }
+  });
+  return zostaly;
+}
 var crmPushTimer = null;
 var pendingCrmPush = false;
 var crmHasSyncedOnce = false;
@@ -22255,8 +22269,9 @@ function flushPush(){
     setSyncStatus("Zsynchronizowano");
     return Promise.resolve();
   }
+  var przed = lastMainSyncedJson;
   return setDoc(docRef, payload).then(function(){
-    lastMainSyncedJson = payloadJson;
+    if(lastMainSyncedJson===przed) lastMainSyncedJson = payloadJson; // nasłuch mógł w trakcie zapisu wpisać nowszą wersję
     setSyncStatus("Zsynchronizowano");
   }).catch(function(err){
     console.error("Firestore push (workspace/damian) nie powiódł się:", err);
@@ -22392,6 +22407,7 @@ function startSync(){
     mainHasSyncedOnce = true;
     if(snap.exists()){
       var remote = snap.data();
+      var wspolnaJson = pierwszyOdczyt ? null : lastMainSyncedJson;
       lastMainSyncedJson = mainStateCanonicalJson(remote);
       if(!tasksMigrationChecked){
         tasksMigrationChecked = true;
@@ -22441,13 +22457,7 @@ function startSync(){
       if(!configMigrationChecked){ configMigrationChecked = true; maybeMigrateConfigFromRemote(remote); }
       if(!habitReportsMigrationChecked){ habitReportsMigrationChecked = true; maybeMigrateHabitReportsFromRemote(remote.habitReports); }
       if(!habitCalcValuesMigrationChecked){ habitCalcValuesMigrationChecked = true; maybeMigrateHabitCalcValuesFromRemote(remote.habitCalcValues); }
-      if(!pierwszyOdczyt && (remote._updatedAt||0) < (window.state._updatedAt||0)){
-        // Serwer ma starszą wersję niż to, co jest lokalnie (np. odświeżenie strony
-        // tuż po zapisie, zanim push zdążył dojść) — nie nadpisuj świeższych lokalnych
-        // danych, tylko dopchnij je ponownie do serwera.
-        scheduleFirestorePush();
-        return;
-      }
+      if(zachowajNiewyslanePola(remote, wspolnaJson)) scheduleFirestorePush();
       var keepCrm = window.state.crmContacts;
       var keepTasks = window.state.tasks;
       var keepFinance = window.state.financeEntries;
@@ -22716,7 +22726,10 @@ function startSync(){
     getDoc(docRef).then(function(snap){
       if(!snap.exists()) return;
       var remote = snap.data();
-      if((remote._updatedAt||0) > (window.state._updatedAt||0)){
+      var remoteJson = mainStateCanonicalJson(remote);
+      if(remoteJson !== lastMainSyncedJson){
+        if(zachowajNiewyslanePola(remote, lastMainSyncedJson)) scheduleFirestorePush();
+        lastMainSyncedJson = remoteJson;
         var keepCrm = window.state.crmContacts;
         var keepTasks = window.state.tasks;
         var keepFinance = window.state.financeEntries;
