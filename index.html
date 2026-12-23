@@ -2089,6 +2089,22 @@ function renderZadSearchSortBar(){
       '<option value="az"'+(zadSortMode==="az"?" selected":"")+'>A-Z</option>'+
     '</select></div>';
 }
+// 2026-12-23 — wspólne dla okien edycji: wartości pól przy otwarciu i przy zapisie. „Zapisz” zmienia tylko to, co ruszono w oknie,
+// a „Cofnij” tylko to, co od tamtej edycji się nie zmieniło — inaczej oba cofały zmiany z innego urządzenia.
+function wartosciOkna(idOkna){
+  var m = {}, okno = document.getElementById(idOkna);
+  if(okno) okno.querySelectorAll("input[id], select[id], textarea[id]").forEach(function(el){ m[el.id] = el.type==="checkbox" ? el.checked : el.value; });
+  return m;
+}
+function nieruszone(start, teraz, idPol){ return !!start && [].concat(idPol).every(function(id){ return start[id]===teraz[id]; }); }
+// pola: {pole rekordu: id pola okna albo lista id}; przed = kopia rekordu sprzed zapisu
+function przywrocNieruszone(rek, przed, start, teraz, pola){
+  Object.keys(pola).forEach(function(k){ if(nieruszone(start, teraz, pola[k])){ if(przed[k]===undefined) delete rek[k]; else rek[k] = przed[k]; } });
+}
+function poEdycji(stos, rek){ if(stos.length) stos[stos.length-1].next = JSON.parse(JSON.stringify(rek)); }
+function cofnijPola(rek, a, klucze){
+  klucze.forEach(function(k){ if(!a.next || JSON.stringify(rek[k])===JSON.stringify(a.next[k])) rek[k] = a.prev[k]; });
+}
 function pushZadUndo(a){ zadUndoStack.push(a); if(zadUndoStack.length>50) zadUndoStack.shift(); }
 function undoZad(){
   var a = zadUndoStack.pop();
@@ -2100,7 +2116,7 @@ function undoZad(){
     state.tasks = state.tasks.filter(function(t){return t.id!==a.id;});
   } else if(a.type==="edit"){
     var t2 = state.tasks.filter(function(x){return x.id===a.id;})[0];
-    if(t2){ t2.title=a.prev.title; t2.category=a.prev.category; t2.scope=a.prev.scope; t2.createdAt=a.prev.createdAt; t2.completedAt=a.prev.completedAt; t2.recurWeekday=a.prev.recurWeekday; }
+    if(t2) cofnijPola(t2, a, ["title","category","scope","createdAt","completedAt","recurWeekday"]);
   } else if(a.type==="softdelete" || a.type==="restore"){
     var t3 = state.tasks.filter(function(x){return x.id===a.id;})[0];
     if(t3) t3.deletedAt = a.prevDeletedAt;
@@ -3095,6 +3111,7 @@ function renderDashboard(el){
   })();
 
   html += '<div class="card"><h3>Dziś w kalendarzu</h3>';
+  if(gcalConnected && gcalDashboardCache && gcalDashboardCache.blad) html += '<div class="stub-note">Nie udało się pobrać wszystkich wydarzeń z Google. <button class="linklike" onclick="gcalDashboardCache=null; renderAll()">Spróbuj ponownie</button></div>';
   if(gcalLoadingDash){ html += '<div class="empty">Synchronizuję z Google Calendar…</div>'; }
   else{ html += todayEvents.length ? todayEvents.map(eventRow).join("") : '<div class="empty">Brak wydarzeń na dziś.</div>'; }
   html += '</div>';
@@ -3547,7 +3564,7 @@ function closeBirthdayModal(){
 function saveBirthdayModal(){
   var name = document.getElementById("bdName").value.trim();
   var date = document.getElementById("bdDate").value;
-  if(!name || !date) return;
+  if(!name || !date){ alert("Podaj imię i datę urodzenia."); return; }
   var relation = document.getElementById("bdRelation").value.trim();
   var notes = document.getElementById("bdNotes").value.trim();
   var ctx = window.__birthdayModalCtx || {};
@@ -3861,6 +3878,7 @@ function loadWeather(forceRetry){
     var url = "https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon+
       "&current=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7";
     fetch(url).then(function(r){ return r.json(); }).then(function(j){
+      if(!j || !j.current || !j.daily) throw new Error("pogoda: zła odpowiedź");
       var place = null;
       fetch("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude="+lat+"&longitude="+lon+"&localityLanguage=pl")
         .then(function(r){ return r.json(); }).then(function(g){
@@ -4462,7 +4480,47 @@ function postTerminMinal(p){
 }
 function fbCzekaNaPublikacje(p){ var f = p.fbPublishStatus; return !!(f && f.ok && f.scheduled && p.stage!=="opublikowany" && !postTerminMinal(p)); }
 // Zaplanowany IG przed godziną publikacji — także w dniu publikacji (inaczej „Publikuj teraz” grozi dublem).
-function igCzekaNaPublikacje(p){ return !!(p.igScheduleRequested && !(p.igPublishStatus && p.igPublishStatus.ok) && !postTerminMinal(p) && (p.time || !postIsToday(p))); }
+function igCzekaNaPublikacje(p){
+  if(!p.igScheduleRequested || (p.igPublishStatus && p.igPublishStatus.ok) || postTerminMinal(p)) return false;
+  if(p.time || !postIsToday(p)) return true;
+  // 2026-12-23 — bez godziny czeka przez cały dzień publikacji, chyba że dzisiejsza próba już się nie udała
+  var pr = p.igPublishStatus && p.igPublishStatus.attemptedAt;
+  return !(pr && isoLocal(new Date(pr))===p.date);
+}
+// Termin właśnie minął, a serwer nie odpisał: „Publikuj teraz” dałoby drugi taki sam post. Czekamy 15 minut.
+function igWlasnieSiePublikuje(p){
+  if(!p.igScheduleRequested || !p.date || !p.time) return false;
+  var termin = new Date(p.date+"T"+p.time), od = Date.now()-termin, pr = p.igPublishStatus && p.igPublishStatus.attemptedAt;
+  return od>=0 && od<15*60000 && !(p.igPublishStatus && p.igPublishStatus.ok) && !(pr && new Date(pr)>=termin);
+}
+function trwaWysylanie(id){
+  if(!__publishingIds[id+":fb"] && !__publishingIds[id+":ig"]) return false;
+  alert("Trwa wysyłanie albo odwoływanie publikacji tego posta. Poczekaj chwilę i spróbuj jeszcze raz.");
+  return true;
+}
+// Podgląd odświeżamy tylko, gdy dalej jest otwarty na tym poście — inaczej odpowiedź serwera otwierała go na wierzchu innego okna.
+function odswiezPodgladPosta(id){ if(__previewPostId===id && document.getElementById("postPreviewModal")) renderPostPreviewModal(); }
+// Odwołanie zaplanowanej publikacji. Status znika dopiero po potwierdzeniu: gdy się nie uda, dalej widać „Zaplanowano” i można ponowić.
+function odwolajPublikacje(id, target){
+  var key = id+":"+target, fb = target==="fb";
+  if(__publishingIds[key]) return;
+  __publishingIds[key] = true;
+  (fb ? window.cancelFbScheduleFn : window.cancelIgScheduleFn)({postId:id}).then(function(){
+    delete __publishingIds[key];
+    var live = state.posts.filter(function(x){ return x.id===id; })[0];
+    if(live){ if(fb) live.fbPublishStatus = null; else { live.igScheduleRequested = false; live.igTaskName = null; } }
+    save(); renderAll(); odswiezPodgladPosta(id);
+  }).catch(function(err){
+    delete __publishingIds[key];
+    console.error("Odwołanie publikacji ("+target+") nie powiodło się:", err);
+    alert("UWAGA: nie udało się anulować zaplanowanej publikacji na "+(fb?"Facebooku":"Instagramie")+" — stara wersja posta może się opublikować. Sprawdź harmonogram w Meta Business Suite.");
+    renderAll(); odswiezPodgladPosta(id);
+  });
+}
+function czekajacePublikacje(p){ return {fb:fbCzekaNaPublikacje(p), ig:!!(p.igScheduleRequested && !(p.igPublishStatus && p.igPublishStatus.ok))}; }
+function trescPublikacji(p, target){
+  return JSON.stringify([p.date||null, p.time||null, (target==="fb"?p.captionFb:p.captionIg)||"", p.brand, p.images||[], !!p.isCarousel, target==="fb"?(p.fbImage||""):"", p.video||null, p.cover||"", p.platform||null]);
+}
 // Etykieta "Zaplanowano"/"Opublikowano" na zielono, TRWALE widoczna dopóki stan faktycznie
 // na to wskazuje — nie znika, nie jest zastępowana przez przycisk (Damian klikał "Zaplanuj"
 // po kilka razy 2026-08-03 bo przycisk zostawał aktywny nawet po sukcesie i nie było pewności
@@ -4517,11 +4575,12 @@ function renderPublishSection(p){
   } else {
     var igLabel;
     if(busyIg) igLabel = 'Wysyłanie…';
+    else if(igWlasnieSiePublikuje(p)) igLabel = 'W trakcie publikacji…';
     else if(igSchedPending) igLabel = '✕ Anuluj zaplanowaną publikację (Instagram)';
     else if(isToday) igLabel = '📷 Publikuj teraz (Instagram)';
     else igLabel = p.igScheduleRequested ? '✕ Anuluj zaplanowaną publikację (Instagram)' : '📅 Zaplanuj teraz (Instagram)';
     if(igSchedPending) html += publishPermanentBadge('Zaplanowano (Instagram)');
-    html += '<button class="btn small" style="margin-top:8px" '+(busyIg?'disabled':'')+' onclick="triggerPublishPost(\''+p.id+'\',\'ig\')">'+igLabel+'</button>';
+    html += '<button class="btn small" style="margin-top:8px" '+(busyIg||igWlasnieSiePublikuje(p)?'disabled':'')+' onclick="triggerPublishPost(\''+p.id+'\',\'ig\')">'+igLabel+'</button>';
     if(igSchedPending){
       html += '<div style="font-size:11px; color:var(--muted); margin-top:6px">📅 System spróbuje opublikować automatycznie '+fmtDate(p.date)+(p.time?' o '+p.time:'')+' (dokładnie jedna próba, bez ponawiania).</div>';
     }
@@ -4538,6 +4597,8 @@ function triggerPublishPost(id, target){
   if(!p) return;
   var isToday = postIsToday(p);
   if(target==="fb" && p.fbPublishStatus && p.fbPublishStatus.ok && !fbCzekaNaPublikacje(p)) return; // już opublikowany
+  // podgląd mógł być otwarty, zanim przyszedł wynik z innego urządzenia albo z serwera
+  if(target==="ig" && ((p.igPublishStatus && p.igPublishStatus.ok) || igWlasnieSiePublikuje(p))){ renderPostPreviewModal(); return; }
   if(target==="fb" && fbCzekaNaPublikacje(p)){
     // Facebook jest planowany natywnie przez Metę w momencie kliknięcia "Zaplanuj teraz" —
     // cofnięcie realnie usuwa ten zaplanowany post z serwerów Mety (cancelFbSchedule).
@@ -4554,11 +4615,11 @@ function triggerPublishPost(id, target){
       var live = state.posts.filter(function(x){return x.id===id;})[0];
       if(live) live.fbPublishStatus = null;
       save();
-      renderAll(); renderPostPreviewModal();
+      renderAll(); odswiezPodgladPosta(id);
     }).catch(function(err){
       delete __publishingIds[key];
       alert("Nie udało się anulować: "+(err && err.message ? err.message : err));
-      renderAll(); renderPostPreviewModal();
+      renderAll(); odswiezPodgladPosta(id);
     });
     return;
   }
@@ -4577,11 +4638,11 @@ function triggerPublishPost(id, target){
         var live = state.posts.filter(function(x){return x.id===id;})[0];
         if(live){ live.igScheduleRequested = false; live.igTaskName = null; }
         save();
-        renderAll(); renderPostPreviewModal();
+        renderAll(); odswiezPodgladPosta(id);
       }).catch(function(err){
         delete __publishingIds[key];
         alert("Nie udało się anulować: "+(err && err.message ? err.message : err));
-        renderAll(); renderPostPreviewModal();
+        renderAll(); odswiezPodgladPosta(id);
       });
     } else {
       if(!confirm("Zaplanować automatyczną publikację tego posta na Instagramie w dniu "+fmtDate(p.date)+(p.time?" o "+p.time:"")+"? System spróbuje opublikować go DOKŁADNIE RAZ w tym dniu — bez ponawiania prób.")) return;
@@ -4592,11 +4653,11 @@ function triggerPublishPost(id, target){
         var live = state.posts.filter(function(x){return x.id===id;})[0];
         if(live) live.igScheduleRequested = true;
         save();
-        renderAll(); renderPostPreviewModal();
+        renderAll(); odswiezPodgladPosta(id);
       }).catch(function(err){
         delete __publishingIds[key];
         alert("Nie udało się zaplanować: "+(err && err.message ? err.message : err));
-        renderAll(); renderPostPreviewModal();
+        renderAll(); odswiezPodgladPosta(id);
       });
     }
     return;
@@ -4636,7 +4697,7 @@ function triggerPublishPost(id, target){
     }
     save();
     renderAll();
-    renderPostPreviewModal();
+    odswiezPodgladPosta(id);
   }).catch(function(err){
     delete __publishingIds[key];
     // Wcześniej ten błąd tylko pokazywał alert() i nic nie zapisywał - jeśli Damian
@@ -4650,12 +4711,12 @@ function triggerPublishPost(id, target){
     // 2026-12-22 — zerwane połączenie nie znaczy, że się nie udało: jeśli serwer zdążył zapisać sukces, nie nadpisuj go
     // błędem (wracał przycisk „Publikuj teraz” → druga publikacja).
     var zSerwera = target==="fb" ? live.fbPublishStatus : live.igPublishStatus;
-    if(zSerwera && zSerwera.ok){ renderAll(); renderPostPreviewModal(); return; }
+    if(zSerwera && zSerwera.ok){ renderAll(); odswiezPodgladPosta(id); return; }
     if(target==="fb") live.fbPublishStatus = entry; else live.igPublishStatus = entry;
     save();
     alert("Publikacja nie powiodła się: "+msg+"\n\nZanim spróbujesz ponownie, sprawdź na profilu, czy post się jednak nie pojawił.");
     renderAll();
-    renderPostPreviewModal();
+    odswiezPodgladPosta(id);
   });
 }
 function renderPostPreviewModal(){
@@ -4905,6 +4966,8 @@ function ideaCategoryOptionsHtml(brand, selected){
   var cats = (state.ideaCategories && state.ideaCategories[brand]) || [];
   var html = '<option value=""'+(!selected?" selected":"")+'>— bez kategorii —</option>';
   cats.forEach(function(c){ html += '<option value="'+escapeHtml(c)+'"'+(selected===c?" selected":"")+'>'+escapeHtml(c)+'</option>'; });
+  // kategoria spoza listy (np. wpisana w planie) musi zostać do wyboru, inaczej „Zapisz” ją kasuje
+  if(selected && cats.indexOf(selected)===-1) html += '<option value="'+escapeHtml(selected)+'" selected>'+escapeHtml(selected)+'</option>';
   return html;
 }
 function updateIdeaCategoryOptions(){
@@ -4997,7 +5060,7 @@ function findSimilarIdea(title, brand, excludeId){
 }
 function saveIdeaModal(){
   var title = document.getElementById("imHook").value.trim();
-  if(!title) return;
+  if(!title){ alert("Podaj hook / temat."); return; }
   var captionFb = document.getElementById("imOpisFb").value.trim();
   var captionIg = document.getElementById("imOpisIg").value.trim();
   var cta = document.getElementById("imCta").value.trim();
@@ -5022,8 +5085,14 @@ function saveIdeaModal(){
   save(); renderAll();
 }
 function deleteIdea(id){
+  if(trwaWysylanie(id)) return;
   if(!confirm("Usunąć ten pomysł? Trafi do Kosza na 30 dni.")) return;
   var p = state.posts.filter(function(x){return x.id===id;})[0];
+  if(p){
+    var czeka = czekajacePublikacje(p); // szkic też można zaplanować z podglądu na Pulpicie
+    if(czeka.ig) odwolajPublikacje(p.id, "ig");
+    if(czeka.fb) odwolajPublikacje(p.id, "fb");
+  }
   if(p){ p.deletedAt = todayStr(); syncContentCalendarFromPost(p); }
   closeIdeaModal();
   save(); renderAll();
@@ -5083,6 +5152,7 @@ function openPostModal(opts){
     '<button class="btn small" onclick="savePostModal()">Zapisz</button>'+
     '</div></div></div>';
   document.body.insertAdjacentHTML("beforeend", html);
+  opts.start = polaOknaPosta();
   window.__postModalCtx = opts;
   updatePostModalVisibility();
   renderImagesPreview("pmImages","pmImagesPreview");
@@ -5180,9 +5250,10 @@ function moveImageLine(textareaId, previewId, idx, dir){
   ta.value = lines.join("\n");
   renderImagesPreview(textareaId, previewId);
 }
+function polaOknaPosta(){ return wartosciOkna("postModal"); }
 function savePostModal(){
   var title = document.getElementById("pmTitle").value.trim();
-  if(!title) return;
+  if(!title){ alert("Podaj tytuł posta."); return; }
   var brand = document.getElementById("pmBrand").value;
   var platform = document.getElementById("pmPlatform").value || null;
   var stage = document.getElementById("pmStage").value;
@@ -5197,18 +5268,37 @@ function savePostModal(){
   var video = normalizeVideoUrl(document.getElementById("pmVideo").value.trim()) || null;
   var cover = (platform==="fbig" && video) ? (normalizeImageUrl(document.getElementById("pmCover").value.trim()) || "") : "";
   var ctx = window.__postModalCtx || {};
+  if(ctx.id && trwaWysylanie(ctx.id)) return;
   var prevStage = null;
   var p;
   if(ctx.id){
     p = state.posts.filter(function(x){return x.id===ctx.id;})[0];
     if(p){
       prevStage = p.stage;
-      var igScheduleStale = p.igScheduleRequested && !(p.igPublishStatus && p.igPublishStatus.ok) && (
+      // 2026-12-23 — pole nieruszone w oknie zostawia aktualną wartość; wcześniej „Zapisz” cofało zmiany z telefonu i status po publikacji
+      var teraz = polaOknaPosta(), bez = function(id){ return !!ctx.start && ctx.start[id]===teraz[id]; };
+      if(bez("pmTitle")) title = p.title;
+      if(bez("pmBrand")) brand = p.brand;
+      if(bez("pmStage")) stage = p.stage;
+      if(bez("pmDate")) date = p.date||null;
+      if(bez("pmTime")) time = p.time||null;
+      if(bez("pmCaptionFb")) captionFb = p.captionFb||"";
+      if(bez("pmFirstCommentFb")) firstCommentFb = p.firstCommentFb||"";
+      if(bez("pmCaptionIg")) captionIg = p.captionIg||"";
+      if(bez("pmImages")) images = p.images||[];
+      if(bez("pmVideo")) video = p.video||null;
+      if(bez("pmPlatform")){
+        platform = p.platform||null;
+        if(bez("pmCarousel")){ isCarousel = !!p.isCarousel; if(bez("pmFbImage")) fbImage = p.fbImage||""; }
+        if(bez("pmCover") && video) cover = p.cover||"";
+      }
+      var wycofany = p.stage!==stage && stage!=="zaplanowany" && stage!=="opublikowany"; // np. z powrotem na „Pomysł”
+      var igScheduleStale = p.igScheduleRequested && !(p.igPublishStatus && p.igPublishStatus.ok) && (wycofany ||
         (p.date||null)!==date || (p.time||null)!==time || (p.captionIg||"")!==captionIg || p.brand!==brand ||
         JSON.stringify(p.images||[])!==JSON.stringify(images) || !!p.isCarousel!==isCarousel ||
         (p.video||null)!==video || (p.cover||"")!==cover || p.platform!==platform
       );
-      var fbScheduleStale = fbCzekaNaPublikacje(p) && (
+      var fbScheduleStale = fbCzekaNaPublikacje(p) && (wycofany ||
         (p.date||null)!==date || (p.time||null)!==time || (p.captionFb||"")!==captionFb || p.brand!==brand ||
         JSON.stringify(p.images||[])!==JSON.stringify(images) || !!p.isCarousel!==isCarousel ||
         (p.fbImage||"")!==fbImage || (p.video||null)!==video || (p.cover||"")!==cover || p.platform!==platform
@@ -5217,17 +5307,14 @@ function savePostModal(){
       if(igScheduleStale){
         // Zmiana danych posta unieważnia wcześniejszą zgodę na automatyczną publikację —
         // zaplanowane zadanie Cloud Tasks dotyczyłoby już nieaktualnej treści/daty.
-        window.cancelIgScheduleFn({postId:p.id}).catch(function(err){ console.error("cancelIgSchedule po edycji nie powiodło się:", err); alert("UWAGA: nie udało się anulować zaplanowanej publikacji na Instagramie — stara wersja posta może się opublikować. Sprawdź harmonogram w Meta Business Suite."); });
-        p.igScheduleRequested = false;
-        p.igTaskName = null;
-        alert('Zmieniłeś dane tego posta, więc anulowałem wcześniej zaplanowaną automatyczną publikację na Instagramie. Kliknij "Zaplanuj teraz (Instagram)" ponownie, jeśli ma się nadal opublikować automatycznie.');
+        odwolajPublikacje(p.id, "ig");
+        alert('Zmieniłeś dane tego posta, więc anuluję wcześniej zaplanowaną automatyczną publikację na Instagramie. Kliknij "Zaplanuj teraz (Instagram)" ponownie, jeśli ma się nadal opublikować automatycznie.');
       }
       if(fbScheduleStale){
         // Post już jest zaplanowany po stronie Mety ze starą treścią — trzeba go anulować,
         // inaczej opublikuje się z nieaktualnymi danymi.
-        window.cancelFbScheduleFn({postId:p.id}).catch(function(err){ console.error("cancelFbSchedule po edycji nie powiodło się:", err); alert("UWAGA: nie udało się anulować zaplanowanej publikacji na Facebooku — stara wersja posta może się opublikować. Sprawdź harmonogram w Meta Business Suite."); });
-        p.fbPublishStatus = null;
-        alert('Zmieniłeś dane tego posta, więc anulowałem wcześniej zaplanowaną publikację na Facebooku. Kliknij "Zaplanuj teraz (Facebook)" ponownie, jeśli ma się nadal opublikować w tym terminie.');
+        odwolajPublikacje(p.id, "fb");
+        alert('Zmieniłeś dane tego posta, więc anuluję wcześniej zaplanowaną publikację na Facebooku. Kliknij "Zaplanuj teraz (Facebook)" ponownie, jeśli ma się nadal opublikować w tym terminie.');
       }
     }
   } else {
@@ -5245,18 +5332,13 @@ function savePostModal(){
 function deletePostModal(){
   var ctx = window.__postModalCtx;
   if(!ctx || !ctx.id) return;
+  if(trwaWysylanie(ctx.id)) return;
   if(!confirm('Usunąć post "'+ctx.title+'"? Trafi do Kosza na 30 dni.')) return;
   var p = state.posts.filter(function(x){return x.id===ctx.id;})[0];
   if(p){
-    if(p.igScheduleRequested && !(p.igPublishStatus && p.igPublishStatus.ok)){
-      window.cancelIgScheduleFn({postId:p.id}).catch(function(err){ console.error("cancelIgSchedule przy usuwaniu nie powiodło się:", err); alert("UWAGA: nie udało się anulować zaplanowanej publikacji na Instagramie — stara wersja posta może się opublikować. Sprawdź harmonogram w Meta Business Suite."); });
-      p.igScheduleRequested = false;
-      p.igTaskName = null;
-    }
-    if(fbCzekaNaPublikacje(p)){
-      window.cancelFbScheduleFn({postId:p.id}).catch(function(err){ console.error("cancelFbSchedule przy usuwaniu nie powiodło się:", err); alert("UWAGA: nie udało się anulować zaplanowanej publikacji na Facebooku — stara wersja posta może się opublikować. Sprawdź harmonogram w Meta Business Suite."); });
-      p.fbPublishStatus = null;
-    }
+    var czeka = czekajacePublikacje(p);
+    if(czeka.ig) odwolajPublikacje(p.id, "ig");
+    if(czeka.fb) odwolajPublikacje(p.id, "fb");
     p.deletedAt = todayStr(); syncContentCalendarFromPost(p);
   }
   closePostModal();
@@ -5276,17 +5358,26 @@ function readSzkicFieldsInto(p){
   p.video = normalizeVideoUrl(document.getElementById("szkVideo").value.trim()) || null;
   p.isCarousel = p.platform==="fbig" && p.images.length>1; // jak w oknie posta — bez tego szła tylko pierwsza grafika
 }
+// Zapis pól szkicu; jeśli był już zaplanowany, a zmieniło się coś, co idzie do publikacji — odwołaj starą wersję.
+function zapiszPolaSzkicu(p){
+  var czeka = czekajacePublikacje(p), fb = trescPublikacji(p,"fb"), ig = trescPublikacji(p,"ig");
+  readSzkicFieldsInto(p);
+  var doFb = czeka.fb && trescPublikacji(p,"fb")!==fb, doIg = czeka.ig && trescPublikacji(p,"ig")!==ig;
+  if(doFb) odwolajPublikacje(p.id, "fb");
+  if(doIg) odwolajPublikacje(p.id, "ig");
+  if(doFb || doIg) alert("Zmieniłeś dane zaplanowanego posta, więc anuluję jego zaplanowaną publikację. Zaplanuj go ponownie, jeśli ma się nadal opublikować automatycznie.");
+}
 function saveSzkicBox(){
   var p = state.posts.filter(function(x){return x.id===szkicActiveId;})[0];
-  if(!p) return;
-  readSzkicFieldsInto(p);
+  if(!p || trwaWysylanie(p.id)) return;
+  zapiszPolaSzkicu(p);
   zapomnijNiezapisane("szkic:"+p.id);
   save(); renderAll();
 }
 function markSzkicReady(){
   var p = state.posts.filter(function(x){return x.id===szkicActiveId;})[0];
-  if(!p) return;
-  readSzkicFieldsInto(p);
+  if(!p || trwaWysylanie(p.id)) return;
+  zapiszPolaSzkicu(p);
   if(!p.date){ alert("Ustaw najpierw planowaną datę publikacji, zanim przeniesiesz do Zaplanowanych."); return; }
   p.stage = "zaplanowany";
   zapomnijNiezapisane("szkic:"+p.id);
@@ -5601,6 +5692,7 @@ function videoImportFile(inputEl){
   if(!file) return;
   var url = URL.createObjectURL(file);
   var extMatch = file.name.match(/\.[a-z0-9]+$/i);
+  videoEditor = Object.assign({}, videoEditor); // nowy film = nowy obiekt, patrz videoSetStatus
   videoEditor.fileName = file.name;
   videoEditor.inputExt = extMatch ? extMatch[0] : ".mp4";
   videoEditor.history = [{label:"Oryginał", blobUrl:url, blob:file, note:videoFormatBytes(file.size)}];
@@ -5624,13 +5716,16 @@ function videoResetEditor(){
 }
 function videoUndo(){ if(videoEditor.activeIndex>0){ videoEditor.activeIndex--; renderAll(); } }
 function videoRedo(){ if(videoEditor.activeIndex<videoEditor.history.length-1){ videoEditor.activeIndex++; renderAll(); } }
-function videoSetStatus(msg, processing, isError){
+// ed — film, którego dotyczy operacja: gdy w trakcie otwarto inny, wynik i komunikaty starego go nie dotyczą
+function videoSetStatus(msg, processing, isError, ed){
+  if(ed && ed!==videoEditor) return;
   videoEditor.statusMsg = msg;
   videoEditor.processing = !!processing;
   videoEditor.statusIsError = !!isError;
   renderAll();
 }
-function videoPushHistoryStep(step){
+function videoPushHistoryStep(step, ed){
+  if(ed && ed!==videoEditor) throw new Error("w trakcie otwarto inny film");
   videoEditor.history = videoEditor.history.slice(0, videoEditor.activeIndex+1);
   videoEditor.history.push(step);
   videoEditor.activeIndex = videoEditor.history.length-1;
@@ -5705,9 +5800,10 @@ function videoCutSilence(thresholdDb, minSilenceMs, paddingMs){
   var paddingSec = (paddingMs!=null ? paddingMs : 150)/1000;
   var current = videoEditor.history[videoEditor.activeIndex];
   var inName = "in"+videoEditor.inputExt;
-  videoSetStatus("Wczytuję silnik wideo (pierwsze użycie może potrwać kilkadziesiąt sekund)…", true);
+  var ed = videoEditor;
+  videoSetStatus("Wczytuję silnik wideo (pierwsze użycie może potrwać kilkadziesiąt sekund)…", true, false, ed);
   return ensureFfmpeg().then(function(ffmpeg){
-    videoSetStatus("Analizuję ścieżkę dźwiękową…", true);
+    videoSetStatus("Analizuję ścieżkę dźwiękową…", true, false, ed);
     return current.blob.arrayBuffer().then(function(buf){
       return ffmpeg.writeFile(inName, new Uint8Array(buf));
     }).then(function(){
@@ -5715,13 +5811,13 @@ function videoCutSilence(thresholdDb, minSilenceMs, paddingMs){
       return ffmpeg.exec(["-i", inName, "-af", "silencedetect=noise="+thresholdDb+"dB:d="+minSilenceSec, "-f", "null", "-"]);
     }).then(function(){
       var silences = videoParseSilenceLog(__ffmpegLogBuffer.join("\n"));
-      var duration = videoEditor.previewDuration || 0;
+      var duration = ed.previewDuration || 0;
       var keepSegments = videoComputeKeepSegments(silences, duration, paddingSec);
       if(!duration) throw new Error("Wideo jeszcze się wczytuje — spróbuj za chwilę.");
       if(!keepSegments.length || (keepSegments.length===1 && keepSegments[0][0]===0 && keepSegments[0][1]===duration)){
         throw new Error("Nie wykryto ciszy do wycięcia w tym nagraniu (przy tym progu czułości).");
       }
-      videoSetStatus("Wycinam ciszę ("+keepSegments.length+" zachowanych fragmentów)…", true);
+      videoSetStatus("Wycinam ciszę ("+keepSegments.length+" zachowanych fragmentów)…", true, false, ed);
       var concatList = [];
       var chain = Promise.resolve();
       keepSegments.forEach(function(seg, i){
@@ -5741,12 +5837,12 @@ function videoCutSilence(thresholdDb, minSilenceMs, paddingMs){
       }).then(function(data){
         var blob = new Blob([data.buffer], {type:"video/mp4"});
         var url = URL.createObjectURL(blob);
-        videoPushHistoryStep({label:"Wycięto ciszę", blobUrl:url, blob:blob, note:keepSegments.length+" fragmentów, próg "+thresholdDb+" dB"});
-        videoSetStatus("Gotowe — cisza wycięta.", false);
+        videoPushHistoryStep({label:"Wycięto ciszę", blobUrl:url, blob:blob, note:keepSegments.length+" fragmentów, próg "+thresholdDb+" dB"}, ed);
+        videoSetStatus("Gotowe — cisza wycięta.", false, false, ed);
       });
     });
   }).catch(function(err){
-    videoSetStatus("Błąd: "+((err && err.message) || err), false, true);
+    videoSetStatus("Błąd: "+((err && err.message) || err), false, true, ed);
     throw err;
   });
 }
@@ -5872,13 +5968,14 @@ function videoFixDegenerateTimestamps(words, dur){
 }
 function videoTranscribe(){
   if(!videoEditor.history.length || videoEditor.processing) return;
-  videoSetStatus("Wczytuję silnik wideo i wyodrębniam ścieżkę dźwiękową…", true);
+  var ed = videoEditor;
+  videoSetStatus("Wczytuję silnik wideo i wyodrębniam ścieżkę dźwiękową…", true, false, ed);
   return Promise.all([videoExtractAudioForTranscription(), ensureCaptionFont()]).then(function(results){
     var audioData = results[0];
     var videoW = audioData.videoW || 1080;
     var videoH = audioData.videoH || 1920;
     return ensureWhisperPipeline().then(function(transcriber){
-      videoSetStatus("Transkrybuję nagranie (pierwsze uruchomienie modelu bywa wolniejsze)…", true);
+      videoSetStatus("Transkrybuję nagranie (pierwsze uruchomienie modelu bywa wolniejsze)…", true, false, ed);
       var dur = audioData.duration;
       var transcribeOpts = {
         language: "polish",
@@ -5916,17 +6013,18 @@ function videoTranscribe(){
           }
         }
         var approximated = videoFixDegenerateTimestamps(words, dur);
+        if(videoEditor!==ed) return;
         videoEditor.captions = videoGroupWordsIntoCaptions(words, videoW, videoH);
         videoEditor.captionsForIndex = videoEditor.activeIndex;
         videoEditor.captionVideoW = videoW;
         videoEditor.captionVideoH = videoH;
         var msg = "Gotowe — napisy wygenerowane ("+videoEditor.captions.length+"). Sprawdź i popraw poniżej przed wypaleniem.";
         if(approximated) msg += " Uwaga: model nie zwrócił wiarygodnych znaczników czasu dla poszczególnych słów, więc czas napisów jest przybliżony (rozłożony równomiernie) — popraw ręcznie w razie potrzeby.";
-        videoSetStatus(msg, false);
+        videoSetStatus(msg, false, false, ed);
       });
     });
   }).catch(function(err){
-    videoSetStatus("Błąd transkrypcji: "+((err && err.message) || err), false, true);
+    videoSetStatus("Błąd transkrypcji: "+((err && err.message) || err), false, true, ed);
   });
 }
 function renderAllKeepPageScroll(){
@@ -6081,9 +6179,9 @@ function videoCaptionInsertAfter(groupId){
   videoCaptionInsertGroup(anchor.end, had);
 }
 function videoCaptionSetText(groupId, newText){
-  var had = !!(videoEditor.captions && videoEditor.captions.length);
   var g = (videoEditor.captions||[]).filter(function(x){ return x.id===groupId; })[0];
   if(!g) return;
+  if(newText.trim()===videoCaptionText(g)) return;
   var newWords = newText.split(/\s+/).filter(Boolean);
   if(!newWords.length) newWords = ["…"];
   var span = g.end - g.start;
@@ -6091,7 +6189,9 @@ function videoCaptionSetText(groupId, newText){
   g.words = newWords.map(function(t, i){
     return {text:t, start: g.start + per*i, end: g.start + per*(i+1)};
   });
-  videoRerenderCaptionsPanel(had);
+  // bez przebudowy panelu: wyjście z pola następuje w trakcie kliknięcia i przebudowa zjadała ten klik („Wypal napisy” za drugim razem)
+  var videoEl = document.getElementById("videoPreviewEl");
+  if(videoEl) videoCaptionPreviewTick(videoEl);
 }
 function videoCaptionSetTime(groupId, field, value){
   var had = !!(videoEditor.captions && videoEditor.captions.length);
@@ -6173,7 +6273,8 @@ function videoBurnCaptions(){
   var videoW = videoEditor.captionVideoW || podglad.videoWidth || 1080;
   var videoH = videoEditor.captionVideoH || podglad.videoHeight || 1920;
   var wordCount = videoEditor.captions.reduce(function(n,g){ return n+g.words.length; }, 0);
-  videoSetStatus("Wczytuję silnik wideo…", true);
+  var ed = videoEditor;
+  videoSetStatus("Wczytuję silnik wideo…", true, false, ed);
   ensureCaptionFont().then(function(){
     return ensureFfmpeg();
   }).then(function(ffmpeg){
@@ -6182,19 +6283,19 @@ function videoBurnCaptions(){
     }).then(function(buf){
       return ffmpeg.writeFile(inName, new Uint8Array(buf));
     }).then(function(){
-      var vf = videoBuildCaptionFilter(videoEditor.captions, videoW, videoH);
-      videoSetStatus("Wypalam napisy w wideo ("+wordCount+" słów)… to może potrwać dłużej niż inne operacje.", true);
+      var vf = videoBuildCaptionFilter(ed.captions, videoW, videoH);
+      videoSetStatus("Wypalam napisy w wideo ("+wordCount+" słów)… to może potrwać dłużej niż inne operacje.", true, false, ed);
       return videoExecDoPliku(ffmpeg, ["-i", inName, "-vf", vf, "-c:v","libx264","-preset","ultrafast","-crf","23","-pix_fmt","yuv420p","-c:a","copy"], "burnout.mp4");
     }).then(function(){
       return ffmpeg.readFile("burnout.mp4");
     }).then(function(data){
       var blob = new Blob([data.buffer], {type:"video/mp4"});
       var url = URL.createObjectURL(blob);
-      videoPushHistoryStep({label:"Wypalono napisy", blobUrl:url, blob:blob, note:videoEditor.captions.length+" napisów, "+wordCount+" słów"});
-      videoSetStatus("Gotowe — napisy wypalone w wideo.", false);
+      videoPushHistoryStep({label:"Wypalono napisy", blobUrl:url, blob:blob, note:ed.captions.length+" napisów, "+wordCount+" słów"}, ed);
+      videoSetStatus("Gotowe — napisy wypalone w wideo.", false, false, ed);
     });
   }).catch(function(err){
-    videoSetStatus("Błąd wypalania napisów: "+((err && err.message) || err), false, true);
+    videoSetStatus("Błąd wypalania napisów: "+((err && err.message) || err), false, true, ed);
   });
 }
 function videoExecuteAction(action){
@@ -7838,6 +7939,7 @@ function openTaskModal(opts){
     '<button class="btn small" onclick="saveTaskModal()">Zapisz</button>'+
     '</div></div></div>';
   document.body.insertAdjacentHTML("beforeend", html);
+  opts.start = wartosciOkna("taskModal");
   window.__taskModalCtx = opts;
 }
 function toggleRecurFieldsInModal(isRecur){
@@ -7853,7 +7955,7 @@ function saveTaskModal(){
   if(!title) return;
   var category = document.getElementById("tmCategory").value;
   var isRecur = document.getElementById("tmRecur").checked;
-  var ctx = window.__taskModalCtx || {};
+  var ctx = window.__taskModalCtx || {}, teraz = wartosciOkna("taskModal");
 
   if(isRecur){
     var recurDay = +document.getElementById("tmRecurDay").value;
@@ -7861,7 +7963,10 @@ function saveTaskModal(){
       var t = state.tasks.filter(function(x){return x.id===ctx.id;})[0];
       if(t){
         pushZadUndo({type:"edit", id:t.id, prev:{title:t.title, category:t.category, scope:t.scope, createdAt:t.createdAt, completedAt:t.completedAt, recurWeekday:(t.recurWeekday!=null?t.recurWeekday:null)}});
+        var przed1 = Object.assign({}, t);
         t.title = title; t.category = category; t.scope = "dzien"; t.recurWeekday = recurDay;
+        przywrocNieruszone(t, przed1, ctx.start, teraz, {title:"tmTitle", category:"tmCategory", scope:"tmRecur", recurWeekday:["tmRecur","tmRecurDay"]});
+        poEdycji(zadUndoStack, t);
         if(!t.recurCompletions) t.recurCompletions = {};
       }
     } else {
@@ -7876,8 +7981,11 @@ function saveTaskModal(){
       var t2 = state.tasks.filter(function(x){return x.id===ctx.id;})[0];
       if(t2){
         pushZadUndo({type:"edit", id:t2.id, prev:{title:t2.title, category:t2.category, scope:t2.scope, createdAt:t2.createdAt, completedAt:t2.completedAt, recurWeekday:(t2.recurWeekday!=null?t2.recurWeekday:null)}});
+        var przed2 = Object.assign({}, t2);
         t2.title = title; t2.category = category; t2.scope = scope; t2.recurWeekday = null;
         if(t2.completedAt) t2.completedAt = date; else t2.createdAt = date;
+        przywrocNieruszone(t2, przed2, ctx.start, teraz, {title:"tmTitle", category:"tmCategory", scope:["tmScope","tmRecur"], recurWeekday:"tmRecur", completedAt:"tmDate", createdAt:"tmDate"});
+        poEdycji(zadUndoStack, t2);
       }
     } else {
       var newTask = {id:uid("task"), title:title, category:category, scope:scope, done:false, createdAt:date, completedAt:null, recurWeekday:null};
@@ -7990,6 +8098,7 @@ function eventDateRange(it){
   var start = new Date(startStr+"T00:00:00");
   var end = new Date(endRaw+"T00:00:00");
   if(it.end.date){ end.setDate(end.getDate()-1); } // all-day end date w Google jest wyłączna
+  else if(it.end.dateTime.slice(11,16)==="00:00") end.setDate(end.getDate()-1); // 20:00–00:00 to jeszcze ten sam dzień
   if(end < start) end = new Date(start);
   var dates = [];
   var cur = new Date(start);
@@ -8041,7 +8150,8 @@ function ensureGCalDashboardEvents(){
   if(!window.__gcalToken || !gcalCalendars) return;
   var weekDates = currentWeekDates();
   var key = weekDates[0]+"_"+weekDates[6];
-  if(gcalDashboardCache && gcalDashboardCache.key===key) return;
+  if(gcalDashboardCache && gcalDashboardCache.key===key && !(gcalDashboardCache.blad && Date.now()-gcalDashboardCache.kiedy>5*60000)) return;
+  var blad = false;
   var timeMin = new Date(weekDates[0]+"T00:00:00").toISOString();
   var lastDay = new Date(weekDates[6]+"T00:00:00"); lastDay.setDate(lastDay.getDate()+1);
   var timeMax = lastDay.toISOString();
@@ -8059,9 +8169,9 @@ function ensureGCalDashboardEvents(){
           });
         });
         return out;
-      }).catch(function(){ return []; });
+      }).catch(function(){ blad = true; return []; });
   })).then(function(results){
-    gcalDashboardCache = {key:key, events: [].concat.apply([], results)};
+    gcalDashboardCache = {key:key, events: [].concat.apply([], results), blad:blad, kiedy:Date.now()};
     renderAll();
   });
 }
@@ -8371,11 +8481,13 @@ function saveEventModal(){
       body.recurrence = ["RRULE:FREQ=WEEKLY;BYDAY="+RRULE_BYDAY[recurWd]];
     }
     var url = "https://www.googleapis.com/calendar/v3/calendars/"+encodeURIComponent(targetCalendarId)+"/events"+(ctx.existing?"/"+encodeURIComponent(ctx.id):"");
+    if(window.__evmWysylanie) return; // podwójne kliknięcie = dwa wydarzenia
+    window.__evmWysylanie = true;
     fetch(url, {
       method: ctx.existing ? "PATCH" : "POST",
       headers:{Authorization:"Bearer "+window.__gcalToken, "Content-Type":"application/json"},
       body: JSON.stringify(body)
-    }).then(function(r){
+    }).finally(function(){ window.__evmWysylanie = false; }).then(function(r){
       if(r.status===401){ window.__gcalToken=null; gcalCalendars=null; throw new Error("401"); }
       if(!r.ok) throw new Error("save failed");
       return r.json();
@@ -8389,7 +8501,7 @@ function saveEventModal(){
   } else {
     if(ctx.existing){
       var t = state.events.filter(function(x){return x.id===ctx.id;})[0];
-      if(t){ t.title=title; t.date=date; t.time=time||null; t.calendar=calName; save(); }
+      if(t){ t.title=title; t.date=date; t.time=time||null; t.calendar=calName; if(t.recurWeekday!=null) t.recurWeekday = (new Date(date+"T00:00:00").getDay()+6)%7; save(); }
     } else {
       var newEv = {id:uid("ev"), title:title, date:date, time:time||null, location:null, calendar:calName};
       if(isRecur){ newEv.recurWeekday = (new Date(date+"T00:00:00").getDay()+6)%7; }
@@ -8434,16 +8546,18 @@ function parseEventCommand(text){
   var res = {title:null, date:null, time:null, location:null, calendar:"Osobiste"};
   var t = text.trim();
   t = t.replace(/^dodaj\s+(spotkanie|wydarzenie)\s+z\s+/i, "spotkanie z ");
-  var dateMatch = t.match(/(\d{1,2})\.(\d{1,2})\.?/);
+  // najpierw godzina („o 18.30”), potem data w pozostałym tekście — inaczej 18.30 było brane za dzień i miesiąc
+  var timeMatch = t.match(/(?:godz\.?|(?:^|\s)o)\s*([01]?\d|2[0-3])[:.]([0-5]\d)(?!\d|\.\d)/i);
+  if(timeMatch) res.time = timeMatch[1].padStart(2,"0")+":"+timeMatch[2];
+  var dateMatch = (timeMatch ? t.replace(timeMatch[0], " ") : t).match(/(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?\.?/);
   if(dateMatch){
     var day = parseInt(dateMatch[1],10), month = parseInt(dateMatch[2],10);
-    var year = new Date().getFullYear();
-    res.date = year+"-"+String(month).padStart(2,"0")+"-"+String(day).padStart(2,"0");
+    var year = dateMatch[3] ? +dateMatch[3] : new Date().getFullYear();
+    var naDate = function(y){ return y+"-"+String(month).padStart(2,"0")+"-"+String(day).padStart(2,"0"); };
     // „10.01” wpisane w grudniu to styczeń następnego roku, nie mijającego
-    if(new Date(todayStr()+"T00:00:00") - new Date(res.date+"T00:00:00") > 60*86400000) res.date = (year+1)+res.date.slice(4);
+    if(!dateMatch[3] && new Date(todayStr()+"T00:00:00") - new Date(year, month-1, day) > 60*86400000) year++;
+    if(isoLocal(new Date(year, month-1, day))===naDate(year)) res.date = naDate(year); // 31.02 to nie data
   }
-  var timeMatch = t.match(/(?:godz\.?|(?:^|\s)o)\s*(\d{1,2}):(\d{2})/i);
-  if(timeMatch){ res.time = String(timeMatch[1]).padStart(2,"0")+":"+timeMatch[2]; }
   var calSource = gcalCalendars || state.calendars;
   if(gcalCalendars){
     var wspolny = gcalCalendars.filter(function(c){ return c.name.toLowerCase().indexOf("wspólny")!==-1 || c.name.toLowerCase().indexOf("wspolny")!==-1; })[0];
@@ -9051,7 +9165,7 @@ function undoKlienci(){
   } else if(a.type==="editRow"){
     var rows2 = state.clientsMonthly[a.ym]||[];
     var r2 = rows2.filter(function(x){return x.id===a.rowId;})[0];
-    if(r2) CLIENT_FIELDS.forEach(function(f){ r2[f.key] = a.prev[f.key]; });
+    if(r2) cofnijPola(r2, a, CLIENT_FIELDS.map(function(f){ return f.key; }));
   }
   save(); renderAllKeepScroll("klienciScrollBox");
 }
@@ -9068,7 +9182,7 @@ function undoT4ACli(){
     state.t4aClients.splice(a.index, 0, a.row);
   } else if(a.type==="editRow"){
     var r = (state.t4aClients||[]).filter(function(x){return x.id===a.rowId;})[0];
-    if(r){ T4A_CLIENT_FIELDS.forEach(function(f){ r[f.key] = a.prev[f.key]; }); r.contactId = a.prev.contactId; t4aCliMarkDirtyAndSync(r); } // cofnięcie ma trafić też do arkusza
+    if(r){ cofnijPola(r, a, T4A_CLIENT_FIELDS.map(function(f){ return f.key; }).concat("contactId")); t4aCliMarkDirtyAndSync(r); } // cofnięcie ma trafić też do arkusza
   }
   save(); renderAllKeepScroll("t4aCliScrollBox");
 }
@@ -9177,7 +9291,7 @@ function coLastDayOfMonth(y, m){ return isoLocal(new Date(y, m+1, 0)); }
 function clientOpsGenerateTaskCandidates(c){
   var out = [];
   var start = c.startKampanii;
-  if(!start) return out;
+  if(!start || c.status==="zakonczony") return out; // zakończonemu nie dopisujemy nowych zadań
   var isOpenEnded = c.typUmowy==="bezterminowa";
   var end = computeKoniecDate(c); // "" dla umowy bezterminowej
   if(!isOpenEnded && (!end || end < start)) return out;
@@ -9276,7 +9390,7 @@ function clientOpsSeriaPoId(id){
 }
 function clientOpsSyncRecurringSeriesTasks(clientId){
   var c = state.clientOps.clients.filter(function(x){ return x.id===clientId; })[0];
-  if(!c || !c.coRecurringSeries) return 0;
+  if(!c || !c.coRecurringSeries || c.status==="zakonczony") return 0;
   var today = todayStr(), added = 0;
   c.coRecurringSeries.forEach(function(series){
     if(!series.active) return;
@@ -9408,6 +9522,9 @@ function undoClientOps(){
   } else if(a.type==="deleteClient"){
     state.clientOps.clients.splice(a.index, 0, a.client);
     state.clientOps.tasks = state.clientOps.tasks.concat(a.tasks||[]);
+  } else if(a.type==="addTask"){
+    state.clientOps.tasks = state.clientOps.tasks.filter(function(x){ return x.id!==a.id && !(a.seriesId && x.seriesId===a.seriesId && !x.done); });
+    if(a.seriesId) state.clientOps.clients.forEach(function(x){ (x.coRecurringSeries||[]).forEach(function(q){ if(q.id===a.seriesId) q.active = false; }); });
   } else if(a.type==="deleteTask"){
     state.clientOps.tasks.splice(a.index, 0, a.task);
     if(a.excludedKey){
@@ -9428,7 +9545,7 @@ function undoClientOps(){
   } else if(a.type==="editTask"){
     var t = state.clientOps.tasks.filter(function(x){ return x.id===a.id; })[0];
     if(t){
-      Object.assign(t, a.prev);
+      cofnijPola(t, a, Object.keys(a.prev));
       var seriaU = t.seriesId && clientOpsSeriaPoId(t.seriesId);
       if(seriaU && seriaU.excludedDates) seriaU.excludedDates = seriaU.excludedDates.filter(function(d){ return d!==t.date; });
       if(a.excludedKey){
@@ -9442,6 +9559,7 @@ function undoClientOps(){
         var cNs = state.clientOps.clients.filter(function(x){ return x.id===t.clientId; })[0];
         var seriesNs = cNs && (cNs.coRecurringSeries||[]).filter(function(s){ return s.id===a.newSeriesId; })[0];
         if(seriesNs) seriesNs.active = false;
+        state.clientOps.tasks = state.clientOps.tasks.filter(function(x){ return x.seriesId!==a.newSeriesId || x.done; }); // cały dopisany cykl
       }
     }
   } else if(a.type==="cancelSeries"){
@@ -9563,7 +9681,7 @@ function openClientOpsClientModal(id, opts){
     '<button class="btn small" onclick="saveClientOpsClientModal()">Zapisz</button>'+
     '</div></div></div>';
   document.body.insertAdjacentHTML("beforeend", html);
-  window.__coModalCtx = {id: c.id||null};
+  window.__coModalCtx = {id: c.id||null, start: wartosciOkna("coClientModal")};
 }
 function closeClientOpsClientModal(){
   var el = document.getElementById("coClientModal");
@@ -9670,6 +9788,8 @@ function saveClientOpsClientModal(){
   var ctx = window.__coModalCtx || {};
   var isEdit = !!ctx.id;
   var c = isEdit ? state.clientOps.clients.filter(function(x){ return x.id===ctx.id; })[0] : {id:uid("co"), createdAt:todayStr()};
+  if(!c){ alert("Tego klienta usunięto w międzyczasie na innym urządzeniu — nie ma czego zapisać."); return; }
+  var przedZapisem = Object.assign({}, c);
   var poprzedniStart = isEdit ? c.startKampanii : null, poprzedniKoniec = isEdit ? computeKoniecDate(c) : null;
   c.nazwa = nazwa;
   c.osobaKontaktowa = document.getElementById("coOsoba").value.trim();
@@ -9700,6 +9820,12 @@ function saveClientOpsClientModal(){
   c.gwarancjaKlientowMc = document.getElementById("coMaGwarancje").checked ? (+document.getElementById("coGwarancja").value || 0) : 0;
   c.status = document.getElementById("coStatus").value;
   c.notatki = document.getElementById("coNotatki").value.trim();
+  if(isEdit) przywrocNieruszone(c, przedZapisem, ctx.start, wartosciOkna("coClientModal"), {
+    nazwa:"coNazwa", osobaKontaktowa:"coOsoba", telefon:"coTelefon", email:"coEmail", instagram:"coInstagram", miasto:"coMiasto",
+    segment:"coSegment", oferta:"coOferta", prowadzimyReklamy:"coReklamy", czyBylyKlient:"coByly", platnosc:"coPlatnosc", stawkaMc:"coStawka",
+    budzetReklamowyMc:["coBudzet","coReklamy"], miesiacProbny:["coMiesiacProbny","coReklamy"], wylacznoscMiasto:["coWylacznosc","coReklamy"],
+    startKampanii:"coStart", typUmowy:"coTypUmowy", okresWypowiedzenia:["coOkresWyp","coTypUmowy"], okresDni:["coOkresDni","coTypUmowy"],
+    dzienKonsultacji:"coDzienKonsultacji", gwarancjaKlientowMc:["coMaGwarancje","coGwarancja"], status:"coStatus", notatki:"coNotatki"});
   c.typOferty = CLIENT_OPS_OFERTA_LABEL[c.oferta];
   var isNew = !isEdit;
   if(isNew){ state.clientOps.clients.push(c); pushClientOpsUndo({type:"addClient", id:c.id}); }
@@ -9767,11 +9893,11 @@ function toggleClientOpsTask(id){
     return;
   }
   if(t.type==="decyzja_przedluzenie"){
-    openClientOpsExtModal(id);
+    renderAll(); openClientOpsExtModal(id); // render cofa ptaszek: zadanie jest wykonane dopiero po decyzji w oknie
     return;
   }
   if(CLIENT_OPS_MEETING_TASK_TYPES.indexOf(t.type)!==-1){
-    openClientOpsMeetingNoteModal(id);
+    renderAll(); openClientOpsMeetingNoteModal(id);
     return;
   }
   clientOpsCompleteTask(id, "");
@@ -9942,6 +10068,7 @@ function openClientOpsTaskModal(clientId, taskId){
     '<button class="btn small" onclick="saveClientOpsTaskModal(\''+clientId+'\''+(isEdit?",'"+taskId+"'":"")+')">Zapisz</button>'+
     '</div></div></div>';
   document.body.insertAdjacentHTML("beforeend", html);
+  window.__coTaskStart = isEdit ? wartosciOkna("coTaskModal") : null;
 }
 function toggleClientOpsRecurFieldsInModal(isRecur){
   var f = document.getElementById("ctRecurFields");
@@ -9972,6 +10099,12 @@ function saveClientOpsTaskModal(clientId, taskId){
   if(taskId){
     var t = state.clientOps.tasks.filter(function(x){ return x.id===taskId; })[0];
     if(t){
+      var teraz = wartosciOkna("coTaskModal"), st = window.__coTaskStart;
+      if(nieruszone(st, teraz, "ctType")) type = t.type;
+      if(nieruszone(st, teraz, "ctTitle")) title = t.title;
+      if(nieruszone(st, teraz, "ctOpis")) opis = t.opis;
+      if(nieruszone(st, teraz, "ctDate")) date = t.date;
+      if(nieruszone(st, teraz, "ctTime")) time = t.time||null;
       var excludedKey = t.auto ? (t.type+"|"+t.date) : null;
       pushClientOpsUndo({type:"editTask", id:t.id, prev:{type:t.type, title:t.title, opis:t.opis, date:t.date, time:t.time, auto:t.auto, seriesId:(t.seriesId||null)}, excludedKey:excludedKey, newSeriesId:newSeriesId});
       if(excludedKey){
@@ -9990,6 +10123,7 @@ function saveClientOpsTaskModal(clientId, taskId){
       t.type = type; t.title = title; t.opis = opis; t.date = date; t.time = time;
       if(t.auto) t.auto = false;
       if(newSeriesId) t.seriesId = newSeriesId;
+      poEdycji(clientOpsUndoStack, t);
     }
   } else {
     var newTaskObj = {
@@ -9998,6 +10132,7 @@ function saveClientOpsTaskModal(clientId, taskId){
     };
     if(newSeriesId) newTaskObj.seriesId = newSeriesId;
     state.clientOps.tasks.push(newTaskObj);
+    pushClientOpsUndo({type:"addTask", id:newTaskObj.id, seriesId:newSeriesId});
   }
   if(newSeriesId) clientOpsSyncRecurringSeriesTasks(clientId);
   closeClientOpsTaskModal();
@@ -10123,7 +10258,7 @@ function clientOpsBuildReportText(c, w){
     lines.push("INSTAGRAM (organicznie):");
     if(w.obserwujacyStart!=null && w.obserwujacyKoniec!=null){
       var przyrost = clientOpsWynikiPrzyrost(w);
-      lines.push("• Obserwujący: "+w.obserwujacyStart+" → "+w.obserwujacyKoniec+" (+"+przyrost+")");
+      lines.push("• Obserwujący: "+w.obserwujacyStart+" → "+w.obserwujacyKoniec+" ("+(przyrost<0?"":"+")+przyrost+")");
     }
     if(w.opublikowaneRolki!=null || w.opublikowaneKaruzele!=null){
       lines.push("• Publikacje: "+(w.opublikowaneRolki||0)+" rolek, "+(w.opublikowaneKaruzele||0)+" karuzele");
@@ -10197,7 +10332,7 @@ function clientOpsFinalReportText(clientId){
   lines.push("• Łącznie zapisów na zajęcia: "+s.sumaZapisow);
   lines.push("• Suma wydatków reklamowych: "+fmtPln(s.sumaWydatkow));
   lines.push("• Średni koszt zapisu: "+(s.sredniKosztZapisu!=null?fmtPln(s.sredniKosztZapisu):"—"));
-  lines.push("• Łączny przyrost obserwujących: +"+s.sumaPrzyrost);
+  lines.push("• Łączny przyrost obserwujących: "+(s.sumaPrzyrost<0?"":"+")+s.sumaPrzyrost);
   lines.push("");
   lines.push("WNIOSKI ZE SPOTKAŃ ONLINE:");
   if(!notes.length){ lines.push("— brak zapisanych notatek ze spotkań —"); }
@@ -10217,7 +10352,7 @@ function openClientOpsSummaryModal(clientId){
     '<div><div class="stat-value" style="font-size:22px">'+s.sumaZapisow+'</div><div class="stat-sub">łącznie zapisów</div></div>'+
     '<div><div class="stat-value" style="font-size:22px">'+fmtPln(s.sumaWydatkow)+'</div><div class="stat-sub">suma wydatków reklamowych</div></div>'+
     '<div><div class="stat-value" style="font-size:22px">'+(s.sredniKosztZapisu!=null?fmtPln(s.sredniKosztZapisu):"—")+'</div><div class="stat-sub">średni koszt zapisu</div></div>'+
-    '<div><div class="stat-value" style="font-size:22px">+'+s.sumaPrzyrost+'</div><div class="stat-sub">łączny przyrost obserwujących</div></div>'+
+    '<div><div class="stat-value" style="font-size:22px">'+(s.sumaPrzyrost<0?"":"+")+s.sumaPrzyrost+'</div><div class="stat-sub">łączny przyrost obserwujących</div></div>'+
     '</div>'+
     '<div style="margin-top:16px"><label style="font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; font-weight:700">Wnioski ze spotkań online</label>'+
     (notes.length ? notes.map(function(n){ return '<div style="margin-top:6px; font-size:12.5px"><span style="color:var(--muted)">'+fmtDate(n.date)+':</span> '+escapeHtml(n.text)+'</div>'; }).join("") : '<div class="empty" style="margin-top:6px">Brak jeszcze notatek ze spotkań.</div>')+
@@ -11092,7 +11227,7 @@ function renderClientOpsTabWyniki(c){
     html += '<td style="color:var(--muted)">'+(kz!=null?fmtPln(kz):"—")+'</td>';
     html += numCell("obserwujacyStart")+numCell("obserwujacyKoniec");
     var przyrost = clientOpsWynikiPrzyrost(w);
-    html += '<td style="color:var(--muted)">'+(przyrost!=null?("+"+przyrost):"—")+'</td>';
+    html += '<td style="color:var(--muted)">'+(przyrost!=null?((przyrost<0?"":"+")+przyrost):"—")+'</td>';
     html += numCell("opublikowaneRolki")+numCell("opublikowaneKaruzele");
     html += '<td><button class="btn secondary small" onclick="openClientOpsReportModal(\''+c.id+'\',\''+w.id+'\')">'+(w.raportWygenerowany?"↻ Generuj":"Generuj")+'</button>'+(w.raportWyslanyData?'<div style="font-size:9.5px; color:var(--success); margin-top:3px">wysłany '+fmtDate(w.raportWyslanyData)+'</div>':'')+'</td>';
     html += '</tr>';
@@ -14339,6 +14474,7 @@ function saveT4ACliModal(){
       if(r.sheetRow && !r.sheetName) r.sheetName = t4aNazwa(r.nazwaStudia); // żeby zmiana nazwy trafiła we właściwy wiersz
       zapiszZmienionePola(r, vals, "t4acli_", T4A_CLIENT_FIELDS, ctx.start);
       r.contactId = contactId;
+      poEdycji(t4aCliUndoStack, r);
       savedRow = r;
     }
   } else {
@@ -14631,6 +14767,7 @@ function saveClientRowModal(){
       pushKlienciUndo({type:"editRow", ym:ctx.ym, rowId:r.id, prev: Object.assign({}, r)});
       var bylaOplacona = r.faktura==="Opłacona";
       zapiszZmienionePola(r, vals, "krm_", CLIENT_FIELDS, ctx.start);
+      poEdycji(klienciUndoStack, r);
       // 2026-12-22 — po przejściu na edycję w oknie nic nie wołało tego łącznika (faktura opłacona → płatność w Obsłudze Klientów)
       if(r.faktura==="Opłacona" && !bylaOplacona) syncClientOpsPaymentFromInvoice(r, ctx.ym);
     }
