@@ -2920,8 +2920,9 @@ var TITLES = {automatyzacje:"Automatyzacje", dashboard:"Pulpit", droga:"Droga", 
   instagram:"Instagram", facebook:"Facebook", zadania:"Zadania", kalendarz:"Kalendarz", finanse:"Finanse", nawyki:"Nawyki", klienci:"Klienci", crm:"Baza kontaktów", clientops:"Obsługa Klientów", agent:"Agent AI", ceo:"CEO", audyt:"Auto Audyt"};
 
 var wcisnieteOd = 0;
-document.addEventListener("pointerdown", function(){ wcisnieteOd = Date.now(); }, true);
-["pointerup","pointercancel"].forEach(function(z){ document.addEventListener(z, function(){ setTimeout(function(){ wcisnieteOd = 0; }, 0); }, true); });
+["pointerdown","mousedown"].forEach(function(z){ document.addEventListener(z, function(){ wcisnieteOd = Date.now(); }, true); }); // na telefonie mousedown przychodzi po pointerup
+document.addEventListener("click", function(){ wcisnieteOd = 0; }, true); // sama akcja przycisku rysuje już bez czekania
+["pointerup","mouseup","pointercancel"].forEach(function(z){ document.addEventListener(z, function(){ setTimeout(function(){ wcisnieteOd = 0; }, 0); }, true); });
 // Data wybrana tuż przed zamknięciem karty: zapisz od razu (patrz dataZPola)
 ["visibilitychange","pagehide"].forEach(function(z){ window.addEventListener(z, function(){
   var a = document.activeElement;
@@ -4505,7 +4506,9 @@ function igWlasnieSiePublikuje(p){
   return od>=0 && od<15*60000 && !(p.igPublishStatus && p.igPublishStatus.ok) && !(pr && new Date(pr)>=termin);
 }
 function trwaWysylanie(id){
-  if(!__publishingIds[id+":fb"] && !__publishingIds[id+":ig"]) return false;
+  var od = Math.max(__publishingIds[id+":fb"]||0, __publishingIds[id+":ig"]||0);
+  if(!od) return false;
+  if(Date.now()-od>60000) return !confirm("Od ponad minuty czekamy na odpowiedź w sprawie publikacji tego posta (może brakować internetu). Kontynuować mimo to? Sprawdź potem harmonogram w Meta Business Suite.");
   alert("Trwa wysyłanie albo odwoływanie publikacji tego posta. Poczekaj chwilę i spróbuj jeszcze raz.");
   return true;
 }
@@ -4515,7 +4518,7 @@ function odswiezPodgladPosta(id){ if(__previewPostId===id && document.getElement
 function odwolajPublikacje(id, target){
   var key = id+":"+target, fb = target==="fb";
   if(__publishingIds[key]) return;
-  __publishingIds[key] = true;
+  __publishingIds[key] = Date.now();
   (fb ? window.cancelFbScheduleFn : window.cancelIgScheduleFn)({postId:id}).then(function(){
     delete __publishingIds[key];
     var live = state.posts.filter(function(x){ return x.id===id; })[0];
@@ -4614,7 +4617,7 @@ function triggerPublishPost(id, target){
     // Facebook jest planowany natywnie przez Metę w momencie kliknięcia "Zaplanuj teraz" —
     // cofnięcie realnie usuwa ten zaplanowany post z serwerów Mety (cancelFbSchedule).
     if(!confirm("Anulować zaplanowaną publikację tego posta na Facebooku? Tej operacji nie da się cofnąć (post zostanie usunięty z harmonogramu Mety).")) return;
-    __publishingIds[key] = true;
+    __publishingIds[key] = Date.now();
     renderPostPreviewModal();
     window.waitForPendingPush().then(function(){ return window.cancelFbScheduleFn({postId:id}); }).then(function(){
       delete __publishingIds[key];
@@ -4642,7 +4645,7 @@ function triggerPublishPost(id, target){
     if(__publishingIds[key]) return;
     if(p.igScheduleRequested){
       if(!confirm("Anulować zaplanowaną automatyczną publikację tego posta na Instagramie?")) return;
-      __publishingIds[key] = true;
+      __publishingIds[key] = Date.now();
       renderPostPreviewModal();
       window.waitForPendingPush().then(function(){ return window.cancelIgScheduleFn({postId:id}); }).then(function(){
         delete __publishingIds[key];
@@ -4657,7 +4660,7 @@ function triggerPublishPost(id, target){
       });
     } else {
       if(!confirm("Zaplanować automatyczną publikację tego posta na Instagramie w dniu "+fmtDate(p.date)+(p.time?" o "+p.time:"")+"? System spróbuje opublikować go DOKŁADNIE RAZ w tym dniu — bez ponawiania prób.")) return;
-      __publishingIds[key] = true;
+      __publishingIds[key] = Date.now();
       renderPostPreviewModal();
       window.waitForPendingPush().then(function(){ return window.scheduleIgPublishFn({postId:id}); }).then(function(){
         delete __publishingIds[key];
@@ -4676,7 +4679,7 @@ function triggerPublishPost(id, target){
   var label = target==="fb" ? "Facebooku" : "Instagramie";
   var verb = target==="fb" ? (isToday?"opublikować":"zaplanować publikację") : "opublikować";
   if(!confirm((target==="fb"?"Na pewno "+verb:"Opublikować ten post NA ŻYWO")+" na "+label+"? Tej operacji nie da się cofnąć.")) return;
-  __publishingIds[key] = true;
+  __publishingIds[key] = Date.now();
   renderPostPreviewModal();
   window.waitForPendingPush().then(function(){ return window.publishPostFn({postId:id, target:target}); }).then(function(res){
     delete __publishingIds[key];
@@ -5088,7 +5091,8 @@ function saveIdeaModal(){
   }
   if(ctx.id){
     var p = state.posts.filter(function(x){return x.id===ctx.id;})[0];
-    if(p){ p.title=title; p.captionFb=captionFb; p.captionIg=captionIg; p.cta=cta; p.brand=brand; p.platform=platform; p.category=category; }
+    if(p && trwaWysylanie(p.id)) return;
+    if(p) zmienZaplanowany(p, function(){ p.title=title; p.captionFb=captionFb; p.captionIg=captionIg; p.cta=cta; p.brand=brand; p.platform=platform; p.category=category; });
   } else {
     state.posts.unshift({id:uid("post"), title:title, captionFb:captionFb, captionIg:captionIg, cta:cta, brand:brand, platform:platform, category:category, stage:"pomysl", date:null});
   }
@@ -5358,6 +5362,7 @@ function deletePostModal(){
 var szkicActiveId = null;
 function loadSzkicIntoBox(id){ szkicActiveId = id; renderAll(); }
 function readSzkicFieldsInto(p){
+  var bylo = JSON.stringify([p.images||[], p.platform||null]);
   p.title = document.getElementById("szkTitle").value.trim() || p.title;
   p.platform = document.getElementById("szkPlatform").value || null;
   p.category = document.getElementById("szkCategory").value || null;
@@ -5367,12 +5372,13 @@ function readSzkicFieldsInto(p){
   p.cta = document.getElementById("szkCta").value.trim();
   p.images = document.getElementById("szkImages").value.split("\n").map(function(s){return normalizeImageUrl(s);}).filter(Boolean);
   p.video = normalizeVideoUrl(document.getElementById("szkVideo").value.trim()) || null;
-  p.isCarousel = p.platform==="fbig" && p.images.length>1; // jak w oknie posta — bez tego szła tylko pierwsza grafika
+  if(JSON.stringify([p.images, p.platform])!==bylo) p.isCarousel = p.platform==="fbig" && p.images.length>1; // jak w oknie posta — bez tego szła tylko pierwsza grafika
 }
 // Zapis pól szkicu; jeśli był już zaplanowany, a zmieniło się coś, co idzie do publikacji — odwołaj starą wersję.
-function zapiszPolaSzkicu(p){
+function zapiszPolaSzkicu(p){ zmienZaplanowany(p, function(){ readSzkicFieldsInto(p); }); }
+function zmienZaplanowany(p, zmien){
   var czeka = czekajacePublikacje(p), fb = trescPublikacji(p,"fb"), ig = trescPublikacji(p,"ig");
-  readSzkicFieldsInto(p);
+  zmien();
   var doFb = czeka.fb && trescPublikacji(p,"fb")!==fb, doIg = czeka.ig && trescPublikacji(p,"ig")!==ig;
   if(doFb) odwolajPublikacje(p.id, "fb");
   if(doIg) odwolajPublikacje(p.id, "ig");
@@ -8590,7 +8596,7 @@ function parseEventCommand(text){
   // 2026-12-23 — „dodaj dentysta 10.01” zapisywało się jako samo „Spotkanie”: bez „z Kimś” tytułem jest wpisana treść
   if(!withMatch){
     var tresc = t.replace(/kalendarz\s+"[^"]*"/i, "").replace(locMatch ? ","+locMatch[0].slice(1).replace(/,\s*kalendarz$/, "") : "", "")
-      .replace(dateMatch ? dateMatch[0] : "", "").replace(timeMatch ? timeMatch[0] : "", "")
+      .replace(timeMatch ? timeMatch[0] : "", " ").replace(dateMatch ? dateMatch[0] : "", "")
       .replace(/^\s*dodaj\s+/i, "").replace(/[\s,]+/g, " ").trim();
     if(tresc) res.title = tresc.charAt(0).toUpperCase()+tresc.slice(1);
   }
@@ -9442,7 +9448,7 @@ function clientOpsExtendAllRecurringSeries(){
 function regenerateClientOpsAutoTasks(clientId, opts){
   opts = opts || {};
   var c = state.clientOps.clients.filter(function(x){ return x.id===clientId; })[0];
-  if(!c) return 0;
+  if(!c || c.status==="zakonczony") return 0; // zakończonemu nic nie dopisujemy, ale i nie kasujemy
   var today = todayStr();
   var isNew = !!opts.isNew;
   // 2026-12-22 — po przedłużeniu umowy start jest w przyszłości; zadania sprzed nowego startu (ostatni raport,
@@ -9837,6 +9843,9 @@ function saveClientOpsClientModal(){
     budzetReklamowyMc:["coBudzet","coReklamy"], miesiacProbny:["coMiesiacProbny","coReklamy"], wylacznoscMiasto:["coWylacznosc","coReklamy"],
     startKampanii:"coStart", typUmowy:"coTypUmowy", okresWypowiedzenia:["coOkresWyp","coTypUmowy"], okresDni:["coOkresDni","coTypUmowy"],
     dzienKonsultacji:"coDzienKonsultacji", gwarancjaKlientowMc:["coMaGwarancje","coGwarancja"], status:"coStatus", notatki:"coNotatki"});
+  // wartości, które okno tylko podpowiadało (klient bez daty startu / okresu), też trzeba zapisać
+  if(!c.startKampanii) c.startKampanii = document.getElementById("coStart").value || todayStr();
+  if(c.typUmowy!=="bezterminowa" && !c.okresDni) c.okresDni = +document.getElementById("coOkresDni").value || 90;
   c.typOferty = CLIENT_OPS_OFERTA_LABEL[c.oferta];
   var isNew = !isEdit;
   if(isNew){ state.clientOps.clients.push(c); pushClientOpsUndo({type:"addClient", id:c.id}); }
