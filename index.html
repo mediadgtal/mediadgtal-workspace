@@ -6752,8 +6752,14 @@ function backupLastSyncLabel(key){
 // żądanie albo w ogóle nie wyjdzie (stare dane bez zmian — bezpieczne), albo wyjdzie w całości
 // (nowe dane + padding). Sheets API i tak przycina końcowe puste wiersze przy odczycie, więc
 // żadna inna funkcja (Sprawdź 1:1, Przywróć z kopii...) tego paddingu nie zobaczy.
+// 2026-12-23 — Sheets API pomija null przy zapisie i zostawia starą zawartość komórki, więc po przesunięciu
+// wierszy puste pole pokazywało wartość innego rekordu. Pustkę trzeba wysłać jako "".
 function backupPadRows(rows, cols, pad){
-  var out = rows.slice();
+  var out = rows.map(function(r){
+    var w = r.map(function(v){ return v===undefined || v===null || (typeof v==="number" && !isFinite(v)) ? "" : v; });
+    while(w.length<cols) w.push("");
+    return w;
+  });
   var blank = []; for(var i=0;i<cols;i++) blank.push("");
   for(var i=0;i<(pad||300);i++) out.push(blank.slice());
   return out;
