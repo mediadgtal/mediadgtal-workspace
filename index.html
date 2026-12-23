@@ -7389,7 +7389,7 @@ function financeForceSyncTwoWay(){
               }
             });
           });
-          if(restoredFromSheet) save();
+          if(restoredFromSheet) save(); else scheduleFinanceBackupPush();
           financeVerifyStatus = "done";
           financeVerifyResult = {sheetTotal: sheetTotal, localTotal: state.financeEntries.length, restoredFromSheet: restoredFromSheet};
           renderAll();
@@ -8070,6 +8070,8 @@ window.onGCalTokenReady = function(){
   scheduleCrmBackupPush();
   ensureFinanceBackupSheet();
   scheduleFinanceBackupPush();
+  // 2026-12-23 — te cztery kopie były tu pominięte: zmiana sprzed połączenia albo po wygaśnięciu tokenu nie trafiała do arkusza
+  scheduleClientOpsBackupPush(); scheduleTasksBackupPush(); scheduleDrogaBackupPush(); schedulePostyBackupPush();
   crmFlushPendingT4ASync();
   t4aCliFlushPendingSync();
 };
@@ -9999,6 +10001,7 @@ function clientOpsAddHistoryQuick(clientId){
   var text = input ? input.value.trim() : "";
   if(!text) return;
   state.clientOps.historia.push({id:uid("coh"), clientId:clientId, date:todayStr(), type:typeSel?typeSel.value:"notatka", text:text});
+  zapomnijNiezapisane("coHist_"+clientId);
   save(); renderAll();
 }
 function deleteClientOpsHistory(id){
@@ -10382,6 +10385,7 @@ function renderClientOpsBackupStatus(){
 // 2026-08-17 — ręczne wymuszenie pełnego resynca (czyszczenie kolumn + zapis), żeby od
 // razu wyczyścić wiersze-widma nagromadzone przed naprawą flushClientOpsBackupPush.
 function forceClientOpsBackupPush(){
+  if(!window.__daneZSerwera){ alert("Poczekaj, aż wczytają się dane z chmury."); return; }
   clientOpsBackupPending = true;
   flushClientOpsBackupPush();
 }
@@ -10493,7 +10497,7 @@ function tasksForceSyncTwoWay(){
       if(restoredFromSheet) save();
       tasksVerifyStatus = "done";
       tasksVerifyResult = {sheetTotal: rows.length-1, localTotal: state.tasks.length, missingInSheet: 0, missingLocally: 0, restoredFromSheet: restoredFromSheet};
-      if(restoredFromSheet) scheduleTasksBackupPush(); else renderAll();
+      scheduleTasksBackupPush(); renderAll(); // w drugą stronę też: braki w arkuszu
     }).catch(function(){ tasksVerifyStatus="error"; renderAll(); });
 }
 function renderTasksBackupStatus(){
@@ -10722,6 +10726,7 @@ function renderPostyBackupStatus(){
 // 2026-08-17 — ręczne wymuszenie pełnego resynca (czyszczenie kolumny + zapis), żeby od
 // razu wyczyścić wiersze-widma nagromadzone przed naprawą flushPostyBackupPush.
 function forcePostyBackupPush(){
+  if(!window.__daneZSerwera){ alert("Poczekaj, aż wczytają się dane z chmury."); return; }
   postyBackupPending = true;
   flushPostyBackupPush();
 }
@@ -10810,9 +10815,10 @@ function clientOpsTasksOnDate(dateStr){
   return state.clientOps.tasks.filter(function(t){ return t.date===dateStr; });
 }
 function renderClientOpsCalWeek(){
-  var monday = clientOpsCalAnchor || currentWeekDates()[0];
+  // 2026-12-23 — widok miesiąca zapisuje tu dowolny dzień; tydzień zawsze zaczynamy od poniedziałku
+  var d0 = new Date((clientOpsCalAnchor || todayStr())+"T00:00:00");
+  d0.setDate(d0.getDate()-(d0.getDay()+6)%7);
   var dates = [];
-  var d0 = new Date(monday+"T00:00:00");
   for(var i=0;i<7;i++){ var dd=new Date(d0); dd.setDate(d0.getDate()+i); dates.push(isoLocal(dd)); }
   var today = todayStr();
   var html = '<div class="row" style="gap:6px; margin-bottom:10px; align-items:center">'+
@@ -11027,7 +11033,7 @@ function renderClientOpsTabZadania(c){
   return html;
 }
 function renderClientOpsTabHistoria(c){
-  var html = '<div class="card"><div class="row" style="gap:6px; flex-wrap:wrap; align-items:center">'+
+  var html = '<div class="card" data-zachowaj="coHist_'+c.id+'"><div class="row" style="gap:6px; flex-wrap:wrap; align-items:center">'+
     '<select id="coHistType_'+c.id+'" style="width:auto">'+
     Object.keys(CLIENT_OPS_HISTORY_TYPE_LABEL).map(function(k){ return '<option value="'+k+'">'+CLIENT_OPS_HISTORY_TYPE_LABEL[k]+'</option>'; }).join("")+
     '</select>'+
@@ -11251,10 +11257,12 @@ function uploadClientOpsScreenshot(clientId, inputEl){
     fileToBase64(file).then(function(b64){
       return analyzeClientScreenshot(b64, file.type||"image/jpeg");
     }).then(function(text){
+      rec = state.clientOps.screenshots.filter(function(x){ return x.id===shotId; })[0]; if(!rec) return; // synchronizacja mogła podmienić obiekt
       rec.analysis = text;
       rec.analysisStatus = "ok";
       save(); renderAll();
     }).catch(function(err){
+      rec = state.clientOps.screenshots.filter(function(x){ return x.id===shotId; })[0]; if(!rec) return; // synchronizacja mogła podmienić obiekt
       rec.analysis = (err && err.message) ? err.message : "Nie udało się przeanalizować screenshota.";
       rec.analysisStatus = "error";
       save(); renderAll();
@@ -11370,6 +11378,7 @@ function auditPickScreenshot(inputEl){
   var lbl = document.getElementById("auditFileLabel");
   if(lbl) lbl.textContent = file.name;
 }
+function audytPoId(id){ return state.audits.filter(function(a){ return a.id===id; })[0]; } // synchronizacja podmienia obiekty w trakcie analizy
 function runAudit(){
   var urlEl = document.getElementById("auditUrlInput");
   var nameEl = document.getElementById("auditNameInput");
@@ -11397,16 +11406,18 @@ function runAudit(){
   if(file && window.uploadClientScreenshot){
     var auditExt = (file.type.split("/")[1]||"jpg").replace(/[^a-z0-9]/gi,"");
     window.uploadClientScreenshot(file, "auditScreens/"+rec.id+"."+auditExt).then(function(url2){
-      rec.screenshotUrl = url2;
+      rec = audytPoId(rec.id) || rec; rec.screenshotUrl = url2;
       save(); renderAll();
     }).catch(function(){});
   }
   var runIt = function(base64, mediaType){
     performAudit(url, base64, mediaType).then(function(text){
+      rec = audytPoId(rec.id) || rec;
       rec.note = text;
       rec.status = "gotowy";
       save(); renderAll();
     }).catch(function(err){
+      rec = audytPoId(rec.id) || rec;
       rec.status = "blad";
       rec.errorMsg = (err && err.message) ? err.message : "Nie udało się wykonać audytu.";
       save(); renderAll();
@@ -11414,7 +11425,7 @@ function runAudit(){
   };
   if(file){
     fileToBase64(file).then(function(b64){ runIt(b64, file.type||"image/jpeg"); }).catch(function(){
-      rec.status = "blad"; rec.errorMsg = "Nie udało się odczytać pliku."; save(); renderAll();
+      rec = audytPoId(rec.id) || rec; rec.status = "blad"; rec.errorMsg = "Nie udało się odczytać pliku."; save(); renderAll();
     });
   } else {
     runIt(null, null);
@@ -11444,9 +11455,10 @@ function rerunAudit(id){
   rec.status = "wtoku"; rec.errorMsg = "";
   save(); renderAll();
   performAudit(rec.url, null, null).then(function(text){
-    rec.note = text; rec.status = "gotowy";
+    rec = audytPoId(rec.id) || rec; rec.note = text; rec.status = "gotowy";
     save(); renderAll();
   }).catch(function(err){
+    rec = audytPoId(rec.id) || rec;
     rec.status = "blad";
     rec.errorMsg = (err && err.message) ? err.message : "Nie udało się wykonać audytu.";
     save(); renderAll();
