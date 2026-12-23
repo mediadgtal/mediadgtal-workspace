@@ -2904,6 +2904,11 @@ var TITLES = {automatyzacje:"Automatyzacje", dashboard:"Pulpit", droga:"Droga", 
   instagram:"Instagram", facebook:"Facebook", zadania:"Zadania", kalendarz:"Kalendarz", finanse:"Finanse", nawyki:"Nawyki", klienci:"Klienci", crm:"Baza kontaktów", clientops:"Obsługa Klientów", agent:"Agent AI", ceo:"CEO", audyt:"Auto Audyt"};
 
 function renderAll(){
+  // 2026-12-23 — odświeżenie w tle w trakcie wpisywania daty z klawiatury kasowało ją w połowie; poczekaj, aż pole straci fokus
+  var poleDaty = document.activeElement;
+  if(!window.event && poleDaty && poleDaty.type==="date" && document.getElementById("content").contains(poleDaty)){
+    clearTimeout(window.__odlozonyRender); window.__odlozonyRender = setTimeout(renderAll, 1000); return;
+  }
   renderNav();
   document.getElementById("pageTitle").textContent = TITLES[currentTab];
   setTopActions("");
@@ -2979,14 +2984,15 @@ function renderAllCaptureFocus(root){
   try{ sel = [a.selectionStart, a.selectionEnd]; }catch(e){}
   // window.event istnieje tylko, gdy render wywołała akcja Damiana (Enter, klik) — wtedy pole może
   // celowo zostać wyczyszczone (np. po dodaniu zadania), więc treść przywracamy tylko przy renderze w tle.
-  return {key:key, nth:same.indexOf(a), value:a.value, restoreValue:!window.event, sel:sel, scrollTop:a.scrollTop};
+  return {key:key, nth:same.indexOf(a), value:a.value, restoreValue:!window.event && a.value!==a.defaultValue, wTle:!window.event, sel:sel, scrollTop:a.scrollTop};
 }
 function renderAllRestoreFocus(root, k){
   var same = renderAllTextFields(root).filter(function(f){ return renderAllFieldKey(f)===k.key; });
   var f = same[k.nth];
   if(!f) return;
   if(k.restoreValue && f.value!==k.value) f.value = k.value; // niezapisane jeszcze pisanie (onchange jeszcze nie poszedł)
-  else if(!k.restoreValue && f.value!==k.value) return;          // pole celowo zmienione przez akcję — nie wracaj do niego
+  // 2026-12-23: pole tylko kliknięte, bez pisania, dostaje nową treść (wcześniej wracała stara i nadpisywała zmianę z telefonu)
+  else if(!k.wTle && f.value!==k.value) return;          // pole celowo zmienione przez akcję — nie wracaj do niego
   f.focus({preventScroll:true});
   try{ if(k.sel && k.sel[0]!=null) f.setSelectionRange(k.sel[0], k.sel[1]); }catch(e){}
   f.scrollTop = k.scrollTop;
@@ -9062,7 +9068,7 @@ function undoT4ACli(){
     state.t4aClients.splice(a.index, 0, a.row);
   } else if(a.type==="editRow"){
     var r = (state.t4aClients||[]).filter(function(x){return x.id===a.rowId;})[0];
-    if(r){ T4A_CLIENT_FIELDS.forEach(function(f){ r[f.key] = a.prev[f.key]; }); r.contactId = a.prev.contactId; }
+    if(r){ T4A_CLIENT_FIELDS.forEach(function(f){ r[f.key] = a.prev[f.key]; }); r.contactId = a.prev.contactId; t4aCliMarkDirtyAndSync(r); } // cofnięcie ma trafić też do arkusza
   }
   save(); renderAllKeepScroll("t4aCliScrollBox");
 }
@@ -13783,7 +13789,7 @@ function ensureCitiesGeocoded(names){
     var controller = (typeof AbortController!=="undefined") ? new AbortController() : null;
     var timeoutId = setTimeout(function(){ if(controller) controller.abort(); }, 6000);
     fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=pl&q="+encodeURIComponent(name), controller ? {signal:controller.signal} : {})
-      .then(function(r){ return r.json(); })
+      .then(function(r){ if(!r.ok) throw new Error("http"+r.status); return r.json(); })
       .then(function(json){
         if(!state.geoCache) state.geoCache = {};
         var norm = normalizeCityName(name);
@@ -14269,7 +14275,7 @@ function t4aCliAutoFillEndDate(startVal){
 }
 function t4aCliOnPick(val){
   var c = __t4aCliPickMap[val];
-  if(!c) return;
+  if(!c){ var elPusty = document.getElementById("t4a_contactId"); if(elPusty) elPusty.value = ""; return; } // inaczej zostawał poprzednio wybrany kontakt
   var fill = {nazwaStudia:c.name, lokalizacja:c.city, osoba:c.contactPerson, rodzaj:c.category,
     email:c.email, ig:c.ig, fb:c.fb, website:c.website, phone:c.phone};
   Object.keys(fill).forEach(function(k){
@@ -14308,6 +14314,7 @@ function openT4ACliModal(rowId){
     '<button class="btn small" onclick="saveT4ACliModal()">Zapisz</button>'+
     '</div></div></div>';
   document.body.insertAdjacentHTML("beforeend", html);
+  __t4aCliModalCtx.start = polaOkna("t4acli_", T4A_CLIENT_FIELDS);
 }
 function saveT4ACliModal(){
   var ctx = __t4aCliModalCtx;
@@ -14330,7 +14337,7 @@ function saveT4ACliModal(){
     if(r){
       pushT4ACliUndo({type:"editRow", rowId:r.id, prev:Object.assign({}, r)});
       if(r.sheetRow && !r.sheetName) r.sheetName = t4aNazwa(r.nazwaStudia); // żeby zmiana nazwy trafiła we właściwy wiersz
-      T4A_CLIENT_FIELDS.forEach(function(f){ r[f.key] = vals[f.key]; });
+      zapiszZmienionePola(r, vals, "t4acli_", T4A_CLIENT_FIELDS, ctx.start);
       r.contactId = contactId;
       savedRow = r;
     }
@@ -14346,7 +14353,7 @@ function saveT4ACliModal(){
   if(contactId){
     var linked = (state.crmContacts||[]).filter(function(c){ return c.id===contactId; })[0];
     if(linked){
-      var t = crmGetT4A(linked);
+      var t = crmGetT4A(linked, true);
       if(!t.client){ t.client = true; linked.t4aDirty = true; ceoAwardClientWonT4a(linked.name); crmSyncT4ARow(linked); }
     }
   } else if(vals.nazwaStudia){
@@ -14546,20 +14553,37 @@ function klientNazwaAutofillCheck(){
   var nameEl = document.getElementById("krm_nazwa");
   var hintEl = document.getElementById("krm_autofill_hint");
   if(!nameEl || !hintEl) return;
+  // 2026-12-23 — po wyjściu z pola, nie po każdej literze („Studio” wypełniało dane, gdy ktoś pisał „Studio Balet”);
+  // wpisujemy tylko w pola puste albo wypełnione wcześniej przez tę podpowiedź
   var norm = nameEl.value.trim().toLowerCase();
-  if(!norm){ hintEl.innerHTML = ""; return; }
-  var found = klienciFindLatestRecord(norm);
-  if(!found){ hintEl.innerHTML = ""; return; }
-  KLIENT_AUTOFILL_KEYS.forEach(function(key){
+  var found = norm ? klienciFindLatestRecord(norm) : null;
+  function wpisz(key, v){
     var el = document.getElementById("krm_"+key);
-    if(!el) return;
-    el.value = found.row[key] || (typeof found.row[key]==="number" ? 0 : "");
+    if(!el || !(el.value==="" || el.value==="0" || el.value===el.dataset.auto)) return;
+    el.value = v; el.dataset.auto = el.value;
+  }
+  KLIENT_AUTOFILL_KEYS.forEach(function(key){
+    var f = CLIENT_FIELDS.filter(function(x){ return x.key===key; })[0];
+    wpisz(key, (found && found.row[key]) || (f && f.type==="number" ? 0 : ""));
   });
+  wpisz("iloscWsp", found ? (+found.row.iloscWsp||0)+1 : 0);
   var statusEl = document.getElementById("krm_statusKlienta");
-  if(statusEl) statusEl.value = "Kontynuacja";
-  var iloscEl = document.getElementById("krm_iloscWsp");
-  if(iloscEl) iloscEl.value = (+found.row.iloscWsp||0) + 1;
-  hintEl.innerHTML = '✓ Znaleziono w historii (ostatnio: '+escapeHtml(klienciYmLabel(found.ym))+') — dane uzupełnione, sprawdź i popraw w razie potrzeby.';
+  if(statusEl){
+    if(found){ if(statusEl.dataset.przed===undefined) statusEl.dataset.przed = statusEl.value; statusEl.value = "Kontynuacja"; }
+    else if(statusEl.dataset.przed!==undefined){ if(statusEl.value==="Kontynuacja") statusEl.value = statusEl.dataset.przed; delete statusEl.dataset.przed; }
+  }
+  hintEl.innerHTML = found ? '✓ Znaleziono w historii (ostatnio: '+escapeHtml(klienciYmLabel(found.ym))+') — puste pola uzupełnione, sprawdź i popraw w razie potrzeby.' : "";
+}
+function polaOkna(prefix, pola){
+  var m = {};
+  pola.forEach(function(f){ var el = document.getElementById(prefix+f.key); if(el) m[f.key] = el.value; });
+  return m;
+}
+function zapiszZmienionePola(r, vals, prefix, pola, start){
+  pola.forEach(function(f){
+    var el = document.getElementById(prefix+f.key);
+    if(el && (f.key in vals) && !(start && start[f.key]===el.value)) r[f.key] = vals[f.key];
+  });
 }
 function openClientRowModal(ym, rowId){
   closeClientRowModal();
@@ -14573,7 +14597,7 @@ function openClientRowModal(ym, rowId){
     var val = existing ? existing[f.key] : (f.type==="number" ? 0 : "");
     var inputHtml = klientFieldInputHtml(f, val, existing);
     if(!isEdit && f.key==="nazwa"){
-      inputHtml = inputHtml.replace('<input type="text" id="krm_nazwa"', '<input type="text" id="krm_nazwa" list="krmNazwyDatalist" oninput="klientNazwaAutofillCheck()"')+
+      inputHtml = inputHtml.replace('<input type="text" id="krm_nazwa"', '<input type="text" id="krm_nazwa" list="krmNazwyDatalist" onchange="klientNazwaAutofillCheck()"')+
         '<datalist id="krmNazwyDatalist">'+klienciAllClientNames().map(function(n){ return '<option value="'+escapeHtml(n)+'">'; }).join("")+'</datalist>'+
         '<div id="krm_autofill_hint" style="font-size:11.5px; color:var(--success); margin-top:4px"></div>';
     }
@@ -14585,6 +14609,7 @@ function openClientRowModal(ym, rowId){
     '<button class="btn small" onclick="saveClientRowModal()">Zapisz</button>'+
     '</div></div></div>';
   document.body.insertAdjacentHTML("beforeend", html);
+  __klientModalCtx.start = polaOkna("krm_", CLIENT_FIELDS);
 }
 function saveClientRowModal(){
   var ctx = __klientModalCtx;
@@ -14605,9 +14630,9 @@ function saveClientRowModal(){
     if(r){
       pushKlienciUndo({type:"editRow", ym:ctx.ym, rowId:r.id, prev: Object.assign({}, r)});
       var bylaOplacona = r.faktura==="Opłacona";
-      CLIENT_FIELDS.forEach(function(f){ r[f.key] = vals[f.key]; });
+      zapiszZmienionePola(r, vals, "krm_", CLIENT_FIELDS, ctx.start);
       // 2026-12-22 — po przejściu na edycję w oknie nic nie wołało tego łącznika (faktura opłacona → płatność w Obsłudze Klientów)
-      if(vals.faktura==="Opłacona" && !bylaOplacona) syncClientOpsPaymentFromInvoice(r, ctx.ym);
+      if(r.faktura==="Opłacona" && !bylaOplacona) syncClientOpsPaymentFromInvoice(r, ctx.ym);
     }
   } else {
     var row = mkClient(vals.nazwa, vals.lokalizacja, vals.faktura, vals.statusKlienta, vals.wynagrodzenie, vals.budzetRekl, vals.iloscWsp, vals.okresDni, vals.etapWsp, vals.startKampanii, vals.koniecKampanii, "", "", vals.notatki);
@@ -15197,6 +15222,9 @@ function crmT4ARecordFollowup(c){
 function crmT4ASendFollowToday(id){
   var c = state.crmContacts.filter(function(x){ return x.id===id; })[0];
   if(!c) return;
+  // podwójne kliknięcie zaliczało też następny kontakt (Przegląd sam przechodzi dalej) albo od razu follow-up 1/3
+  if(Date.now()-(window.__t4aWyslanoOstatnio||0) < 600) return;
+  window.__t4aWyslanoOstatnio = Date.now();
   var already = c.lastContact===todayStr();
   if(!c.t4a2SentAt || c.t4a2Stage){
     // pierwsza wiadomość albo powrót po „Follow 30 dni”/innym etapie — nowy cykl 3/7/14
@@ -15255,9 +15283,13 @@ var T4A_STAGES = [
   {field:"offer", label:"Przedstawiona oferta", color:"#c5bec3", bg:"#2a2830"},
   {field:"sent", label:"Wysłano wiadomość", color:"#c5bec3", bg:"#2a2830"}
 ];
-function crmGetT4A(c){
+// 2026-12-23 — samo wyświetlenie kontaktu nie może go zmieniać: synchronizacja brała dopisane tu pole za niewysłaną
+// zmianę i odrzucała wersję z innego urządzenia. Do zapisu wołaj z drugim argumentem true.
+function crmGetT4A(c, doZapisu){
   if(!c.t4a){
-    c.t4a = {sent: !!c.statusT4A, sentDate:"", offer:false, decision:false, listed:false, client: c.statusT4A==="klient", notes:""};
+    var pusta = {sent: !!c.statusT4A, sentDate:"", offer:false, decision:false, listed:false, client: c.statusT4A==="klient", notes:""};
+    if(!doZapisu) return pusta;
+    c.t4a = pusta;
   }
   return c.t4a;
 }
@@ -15323,7 +15355,7 @@ function crmT4AExtractUrl(formulaOrText){
 }
 function crmFlushPendingT4ASync(){
   if(!window.__daneZSerwera || !window.__gcalToken) return; // 2026-12-22: nie na starych danych sprzed odczytu z chmury
-  state.crmContacts.filter(function(c){ return c.t4aDirty; }).forEach(function(c){ crmSyncT4ARow(c); });
+  state.crmContacts.filter(function(c){ return c.t4aDirty && (!c.deletedAt || c.t4aSheetRow); }).forEach(function(c){ crmSyncT4ARow(c); }); // z kosza nie dopisujemy nowych wierszy
 }
 // 2026-12-22 — zapisy do arkusza Tomka idą jeden po drugim. Wcześniej dwa kontakty wysyłane naraz (np. po
 // ponownym połączeniu z Google) czytały ten sam stan arkusza, wybierały ten sam pusty wiersz i drugi
@@ -15509,6 +15541,7 @@ function crmApplyT4APullRow(c, row){
   if(nextSentDate && !t.sentDate){ t.sentDate = nextSentDate; changed = true; }
   if(nextSystem && nextSystem!==c.system){ c.system = nextSystem; changed = true; }
   if(nextNotes && !t.notes){ t.notes = nextNotes; changed = true; }
+  if(changed) c.t4a = t;
   return changed;
 }
 function crmPullT4AStatuses(){
@@ -15652,7 +15685,7 @@ function crmReconcileT4AFromSheet(){
         if(sSentDate && !t.sentDate){ t.sentDate=sSentDate; changed=true; }
         if(sSystem && !c.system){ c.system=sSystem; changed=true; }
         if(sNotes && !t.notes){ t.notes=sNotes; changed=true; }
-        if(changed) restored++;
+        if(changed){ c.t4a = t; restored++; }
       });
       crmT4AReconcileStatus = "done";
       crmT4AReconcileResult = {rows:rows.length, restored:restored, linkedNow:linkedNow};
@@ -15738,7 +15771,7 @@ function crmRefreshT4ABlock(id){
 function crmSetT4AField(id, field, val){
   var c = state.crmContacts.filter(function(x){ return x.id===id; })[0];
   if(!c) return;
-  var t = crmGetT4A(c);
+  var t = crmGetT4A(c, true);
   var wasClient = !!t.client;
   t[field] = val;
   if(field==="sent" && val && !t.sentDate) t.sentDate = todayStr();
@@ -15762,7 +15795,7 @@ function ceoAwardClientWonT4a(contactName){
 function crmSetT4ADate(id, val){
   var c = state.crmContacts.filter(function(x){ return x.id===id; })[0];
   if(!c) return;
-  crmGetT4A(c).sentDate = val;
+  crmGetT4A(c, true).sentDate = val;
   c.t4aDirty = true;
   save(); renderAll();
   crmRefreshT4ABlock(id);
@@ -15771,7 +15804,7 @@ function crmSetT4ADate(id, val){
 function crmSetT4ANotes(id, val){
   var c = state.crmContacts.filter(function(x){ return x.id===id; })[0];
   if(!c) return;
-  crmGetT4A(c).notes = val;
+  crmGetT4A(c, true).notes = val;
   c.t4aDirty = true;
   save();
   crmSyncT4ARow(c);
@@ -15840,7 +15873,7 @@ function crmT4AChecklistHtml(c){
   return '<div class="field" id="t4aBlock_'+c.id+'"><label>Tool4arts — zgłoszenie do Tomka</label>'+
     '<div style="background:var(--sidebar-bg); border:1px solid var(--border); border-radius:8px; padding:10px 12px">'+
     cb("sent","Wysłana wiadomość")+
-    (t.sent ? '<div style="padding:2px 0 6px 26px"><input type="date" value="'+escapeHtml(t.sentDate||"")+'" onchange="crmSetT4ADate(\''+c.id+'\', this.value)" style="width:auto"></div>' : '')+
+    (t.sent ? '<div style="padding:2px 0 6px 26px"><input type="date" value="'+escapeHtml(t.sentDate||"")+'" onchange="dataZPola(this, crmSetT4ADate, \''+c.id+'\')" onblur="dataZPola(this, crmSetT4ADate, \''+c.id+'\', true)" style="width:auto"></div>' : '')+
     cb("offer","Przedstawiona oferta")+
     cb("decision","Decyzja pozytywna")+
     cb("listed","Wpis na listę")+
@@ -16085,6 +16118,12 @@ function saveCrmModal(){
       if(lastContact===(ctx.lastContact||"")) lastContact = c.lastContact||"";
       if(notes===(ctx.notes||"").trim()) notes = c.notes||"";
       if(status===(ctx.status||"")) status = c.status||"";
+      // 2026-12-23 — to samo dla reszty pól: dane dociągnięte w tym czasie z arkusza Tomka albo z telefonu były kasowane
+      var bezZmian = function(k, v){ return v===String(ctx[k]||"").trim() ? (c[k]||"") : v; };
+      name = bezZmian("name",name); contactPerson = bezZmian("contactPerson",contactPerson); city = bezZmian("city",city);
+      ig = bezZmian("ig",ig); fb = bezZmian("fb",fb); website = bezZmian("website",website); email = bezZmian("email",email);
+      phone = bezZmian("phone",phone); category = bezZmian("category",category); system = bezZmian("system",system);
+      if(hot===!!ctx.hot) hot = !!c.hot;
       pushCrmUndo({type:"edit", id:c.id, prev:{name:c.name, city:c.city, ig:c.ig, fb:c.fb, website:c.website, email:c.email, phone:c.phone, notes:c.notes, category:c.category, system:c.system, contactPerson:c.contactPerson, status:c.status, hot:c.hot, lastContact:c.lastContact}});
       if((c.status||"") !== status) c.taggedAt = todayStr();
       // Ręczna zmiana daty ostatniego kontaktu — te same reguły XP/cooldown co crmSetLastContact
@@ -16222,7 +16261,10 @@ function crmHandleFile(ev){
       crmImportWorkbook = {wb:wb, fileName:file.name};
       crmImportPending = null;
     } else {
-      var rows = crmParseCSV(String(e.target.result || ""));
+      var tekst = String(e.target.result || "");
+      // CSV zapisany przez polskiego Excela bywa w Windows-1250 — w UTF-8 zamiast polskich liter są znaki „\uFFFD”
+      if(tekst.indexOf("\uFFFD")!==-1 && !reader.drugaProba){ reader.drugaProba = true; reader.readAsText(file, "windows-1250"); return; }
+      var rows = crmParseCSV(tekst);
       crmImportWorkbook = null;
       if(!rows.length){ crmImportPending = null; renderAll(); return; }
       var headerRow = rows[0];
@@ -16382,6 +16424,14 @@ function ceoAwardClientWonMdg(contactName, category){
   ceoAddFactionRepForCategory(category, 2000); // Faza 2 — sekcja 7.2
   ceoCheckAchievements();
 }
+// Data wpisywana z klawiatury zmienia się po każdej cyfrze: zapis dopiero po wyjściu z pola albo po 3 s bez zmian.
+function dataZPola(el, zapisz, id, teraz){
+  clearTimeout(el._zegar);
+  if(!teraz){ el._zegar = setTimeout(function(){ dataZPola(el, zapisz, id, true); }, 3000); return; }
+  if(el.value===el.defaultValue) return;
+  el.defaultValue = el.value;
+  zapisz(id, el.value);
+}
 function crmSetLastContact(id, val){
   var c = state.crmContacts.filter(function(x){ return x.id===id; })[0];
   if(!c) return;
@@ -16416,10 +16466,11 @@ function crmUrl(v, kind){
   if(!v) return "";
   if(/^(link|brak|-|n\/a|nd|brak danych)$/i.test(v)) return "";
   if(/^https?:\/\//i.test(v)) return v;
+  if(kind!=="website" && /^(www\.|m\.)?(instagram|facebook|fb)\.(com|me)\//i.test(v)) return "https://"+v;
   if(kind==="ig") return "https://instagram.com/"+encodeURIComponent(v.replace(/^@/,""));
   if(kind==="fb") return "https://facebook.com/"+encodeURIComponent(v);
   if(kind==="website"){
-    if(/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(v)) return "https://"+v.replace(/^\/+/, "");
+    if(/^[a-z0-9.-]+\.[a-z]{2,}([\/?#].*)?$/i.test(v)) return "https://"+v.replace(/^\/+/, "");
     return "";
   }
   return v;
@@ -17090,7 +17141,7 @@ function renderCrmPrzeglad(){
     '</div>';
 
   html += '<div class="field"><label>Data ostatniego kontaktu (opcjonalnie)</label><div class="row" style="gap:8px">'+
-    '<input type="date" value="'+escapeHtml(c.lastContact||"")+'" onchange="crmSetLastContact(\''+c.id+'\', this.value)" style="flex:1">'+
+    '<input type="date" value="'+escapeHtml(c.lastContact||"")+'" onchange="dataZPola(this, crmSetLastContact, \''+c.id+'\')" onblur="dataZPola(this, crmSetLastContact, \''+c.id+'\', true)" style="flex:1">'+
     (c.lastContact ? '<button class="btn secondary small" onclick="crmSetLastContact(\''+c.id+'\', \'\')">✕ Wyczyść</button>' : '')+
     '</div></div>';
 
