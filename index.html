@@ -2919,7 +2919,18 @@ var RENDERERS = {
 var TITLES = {automatyzacje:"Automatyzacje", dashboard:"Pulpit", droga:"Droga", statystyki:"Statystyki", posty:"Posty",
   instagram:"Instagram", facebook:"Facebook", zadania:"Zadania", kalendarz:"Kalendarz", finanse:"Finanse", nawyki:"Nawyki", klienci:"Klienci", crm:"Baza kontaktów", clientops:"Obsługa Klientów", agent:"Agent AI", ceo:"CEO", audyt:"Auto Audyt"};
 
+var wcisnieteOd = 0;
+document.addEventListener("pointerdown", function(){ wcisnieteOd = Date.now(); }, true);
+["pointerup","pointercancel"].forEach(function(z){ document.addEventListener(z, function(){ setTimeout(function(){ wcisnieteOd = 0; }, 0); }, true); });
+// Data wybrana tuż przed zamknięciem karty: zapisz od razu (patrz dataZPola)
+["visibilitychange","pagehide"].forEach(function(z){ window.addEventListener(z, function(){
+  var a = document.activeElement;
+  if(a && a.type==="date" && /^dataZPola/.test(a.getAttribute("onblur")||"")) a.onblur();
+}, true); });
 function renderAll(){
+  // Przycisk myszy/palec w dół: przebudowa strony teraz podmieniłaby klikany przycisk i kliknięcie by przepadło
+  // (np. wyjście z pola zapisuje je i odświeża ekran w połowie kliknięcia „Zapisz”). Poczekaj na puszczenie, najwyżej 1,5 s.
+  if(wcisnieteOd && Date.now()-wcisnieteOd<1500){ clearTimeout(window.__odlozonyKlik); window.__odlozonyKlik = setTimeout(renderAll, 60); return; }
   // 2026-12-23 — odświeżenie w tle w trakcie wpisywania daty z klawiatury kasowało ją w połowie; poczekaj, aż pole straci fokus
   var poleDaty = document.activeElement;
   if(!window.event && poleDaty && poleDaty.type==="date" && document.getElementById("content").contains(poleDaty)){
@@ -14708,7 +14719,8 @@ function klientNazwaAutofillCheck(){
     if(found){ if(statusEl.dataset.przed===undefined) statusEl.dataset.przed = statusEl.value; statusEl.value = "Kontynuacja"; }
     else if(statusEl.dataset.przed!==undefined){ if(statusEl.value==="Kontynuacja") statusEl.value = statusEl.dataset.przed; delete statusEl.dataset.przed; }
   }
-  hintEl.innerHTML = found ? '✓ Znaleziono w historii (ostatnio: '+escapeHtml(klienciYmLabel(found.ym))+') — puste pola uzupełnione, sprawdź i popraw w razie potrzeby.' : "";
+  // z opóźnieniem: podpowiedź pojawia się przy wyjściu z pola, czyli w połowie kliknięcia, i nie może przesunąć „Zapisz” spod kursora
+  setTimeout(function(){ hintEl.innerHTML = found ? '✓ Znaleziono w historii (ostatnio: '+escapeHtml(klienciYmLabel(found.ym))+') — puste pola uzupełnione, sprawdź i popraw w razie potrzeby.' : ""; }, 250);
 }
 function polaOkna(prefix, pola){
   var m = {};
@@ -14735,7 +14747,7 @@ function openClientRowModal(ym, rowId){
     if(!isEdit && f.key==="nazwa"){
       inputHtml = inputHtml.replace('<input type="text" id="krm_nazwa"', '<input type="text" id="krm_nazwa" list="krmNazwyDatalist" onchange="klientNazwaAutofillCheck()"')+
         '<datalist id="krmNazwyDatalist">'+klienciAllClientNames().map(function(n){ return '<option value="'+escapeHtml(n)+'">'; }).join("")+'</datalist>'+
-        '<div id="krm_autofill_hint" style="font-size:11.5px; color:var(--success); margin-top:4px"></div>';
+        '<div id="krm_autofill_hint" style="min-height:36px; font-size:11.5px; color:var(--success); margin-top:4px"></div>';
     }
     html += '<div class="field"><label>'+f.label+'</label>'+inputHtml+'</div>';
   });
@@ -16400,7 +16412,7 @@ function crmHandleFile(ev){
     } else {
       var tekst = String(e.target.result || "");
       // CSV zapisany przez polskiego Excela bywa w Windows-1250 — w UTF-8 zamiast polskich liter są znaki „\uFFFD”
-      if(tekst.indexOf("\uFFFD")!==-1 && !reader.drugaProba){ reader.drugaProba = true; reader.readAsText(file, "windows-1250"); return; }
+      if(tekst.indexOf("\uFFFD")!==-1 && !/[ąćęłńóśźż]/i.test(tekst) && !reader.drugaProba){ reader.drugaProba = true; reader.readAsText(file, "windows-1250"); return; }
       var rows = crmParseCSV(tekst);
       crmImportWorkbook = null;
       if(!rows.length){ crmImportPending = null; renderAll(); return; }
@@ -21000,6 +21012,7 @@ function doFbSignIn(){
   FB.login(function(response){
     if(response && response.authResponse){
       window.__fbToken = response.authResponse.accessToken;
+      window.__fbAutoProba = 0; // po ręcznym połączeniu odśwież od razu, bez czekania 10 min
       persistLongLivedFbToken(response.authResponse.accessToken);
       ensureFbPages(function(){ renderAll(); });
     }
@@ -21315,10 +21328,11 @@ function mainStateCanonicalJson(obj){
 // wersją: zostają lokalne tylko pola zmienione tutaj i jeszcze niewysłane, reszta jest z serwera.
 function zachowajNiewyslanePola(remote, wspolnaJson){
   if(!wspolnaJson) return false;
-  var wspolna = JSON.parse(wspolnaJson), lokalne = mainStateForPush(), zostaly = false;
+  var wspolna = JSON.parse(wspolnaJson), lokalne = mainStateForPush(), def = window.defaultState(), zostaly = false;
   Object.keys(Object.assign({}, wspolna, lokalne)).forEach(function(k){
     if(k==="_updatedAt" || mainStateCanonicalJson(lokalne[k])===mainStateCanonicalJson(wspolna[k])) return;
     if(!(k in lokalne)) return;
+    if(!(k in wspolna) && mainStateCanonicalJson(lokalne[k])===mainStateCanonicalJson(def[k])) return; // wartość domyślna to nie zmiana
     if(mainStateCanonicalJson(lokalne[k])!==mainStateCanonicalJson(remote[k])){ remote[k] = lokalne[k]; zostaly = true; }
   });
   return zostaly;
