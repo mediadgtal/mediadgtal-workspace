@@ -9863,11 +9863,14 @@ function regenerateClientOpsAutoTasks(clientId, opts){
     existingKeys[t.type+"|"+t.date] = true;
   });
   (c.coExcludedAutoKeys||[]).forEach(function(k){ existingKeys[k] = true; });
+  // Umowy od 29.–31. dnia: przypomnienie o fakturze liczone dawniej wypadało do 4 dni obok. Wykonane lub usunięte zostaje załatwione.
+  var faktury = Object.keys(existingKeys).filter(function(k){ return k.indexOf("wystawienie_faktury|")===0; }).map(function(k){ return k.split("|")[1]; });
   var added = 0;
   candidates.forEach(function(cand){
     if(!isNew && cand.date < today) return;
     var key = cand.type+"|"+cand.date;
     if(existingKeys[key]) return;
+    if(cand.type==="wystawienie_faktury" && faktury.some(function(d){ return d>=coAddDays(cand.date,-4) && d<=coAddDays(cand.date,4); })) return;
     state.clientOps.tasks.push({
       id:uid("cot"), clientId:clientId, type:cand.type, title:cand.title, opis:cand.opis,
       date:cand.date, time:null, done:false, doneAt:null, result:"", auto:true, createdAt:today
@@ -15933,22 +15936,36 @@ function t4aFetchJson(sciezka, opt){
   if(opt.body) opt.headers["Content-Type"] = "application/json";
   return fetch("https://sheets.googleapis.com/v4/spreadsheets/"+T4A_SHEET_ID+sciezka, opt).then(t4aOdpowiedz);
 }
+var crmT4APowod = {};
 function crmT4ABlad(c, e){
   console.error("Synchronizacja z arkuszem Tomka ("+(c.name||"")+"):", e);
-  crmT4ACreating[c.id] = false; crmT4ASyncStatus[c.id] = "error"; renderAll(); crmRefreshT4ABlock(c.id);
+  crmT4ACreating[c.id] = false; crmT4ASyncStatus[c.id] = "error"; crmT4APowod[c.id] = /arkuszu/.test(e && e.message) ? e.message : ""; renderAll(); crmRefreshT4ABlock(c.id);
 }
 // Wiersz kontaktu wg nazwy; przy kilku szkołach o tej samej nazwie rozstrzyga miasto, a wiersz trzymany
 // już przez inny kontakt o tej nazwie jest zajęty. rows = A2:R (co najmniej A2:D). Zwraca numer albo 0.
 function crmT4AZnajdzWiersz(c, rows){
-  var nazwa = t4aNazwa(c.name), miasto = t4aNazwa(c.city);
-  if(!nazwa) return 0;
-  for(var i=0;i<rows.length;i++){
-    var rn = i+2, m = t4aNazwa(rows[i][3]);
-    if(t4aNazwa(rows[i][0])!==nazwa || (m && miasto && m!==miasto)) continue;
-    var zajety = state.crmContacts.some(function(x){ return x.id!==c.id && !x.deletedAt && x.t4aSheetRow===rn && t4aNazwa(x.name)===nazwa; });
-    if(!zajety) return rn;
+  var miasto = normalizeCityName(c.city), byl = !!(c.t4aSheetRow || c.t4aSheetName);
+  // Najpierw obecna nazwa, potem ta ostatnio widziana w arkuszu (nazwa zmieniona w aplikacji, a wiersze przestawione).
+  var nazwy = [t4aNazwa(c.name), c.t4aSheetName].filter(function(n, i, a){ return n && a.indexOf(n)===i; });
+  for(var k=0;k<nazwy.length;k++){
+    var wolne = [];
+    for(var i=0;i<rows.length;i++){
+      var rn = i+2, m = normalizeCityName(rows[i][3]);
+      if(t4aNazwa(rows[i][0])!==nazwy[k]) continue;
+      if(state.crmContacts.some(function(x){ return x.id!==c.id && !x.deletedAt && x.t4aSheetRow===rn && (t4aNazwa(x.name)===nazwy[k] || x.t4aSheetName===nazwy[k]); })) continue;
+      if(!m || !miasto || m===miasto) return rn;
+      wolne.push(rn);
+    }
+    // Kontakt miał już wiersz, a inaczej wpisane miasto to jedyna różnica — to dalej ta sama szkoła, nie dopisuj drugiej.
+    if(byl && wolne.length===1) return wolne[0];
   }
   return 0;
+}
+// Kontakty połączone kiedyś „po podobnej nazwie” (np. „Studio X” w arkuszu, „Studio X Wrocław” w aplikacji) nie mają
+// zapamiętanej nazwy z arkusza. Uznajemy zapisany wiersz, gdy jedna nazwa zawiera drugą, a miasto jest to samo.
+function crmT4APodobny(c, wiersz){
+  var a = t4aNazwa(c.name), b = t4aNazwa(wiersz[0]), m = normalizeCityName(wiersz[3]);
+  return !c.t4aSheetName && Math.min(a.length, b.length)>=5 && (a.indexOf(b)!==-1 || b.indexOf(a)!==-1) && !!m && m===normalizeCityName(c.city);
 }
 // Pierwszy CAŁKIEM pusty wiersz (niezaznaczone checkboxy = false się nie liczą) — sama pusta kolumna A nie
 // wystarcza, bo wiersz mógł mieć dane w innych kolumnach.
@@ -15992,7 +16009,7 @@ function crmFindOrCreateT4ARow(c){
 }
 function crmMergeExistingT4ARow(c, rowNum, row){
   // FORMULA oddaje telefon i datę jako liczby — bez zamiany na tekst widok Bazy kontaktów wywracał się na c.phone.
-  var t = crmGetT4A(c);
+  var t = crmGetT4A(c, true);
   c.contactPerson = c.contactPerson || String(row[1]||"");
   c.category = c.category || String(row[2]||"");
   c.city = c.city || String(row[3]||"");
@@ -16046,6 +16063,7 @@ function crmPushT4ARow(c){
     if(!realRow && !komorka){ c.t4aSheetRow = null; return crmFindOrCreateT4ARow(c); } // wiersza już nie ma — dopisz od nowa
     // ten sam numer wiersza dostały kiedyś dwa nasze kontakty (stary błąd) i wiersz należy do tego drugiego — dopisz ten od nowa
     if(!realRow && state.crmContacts.some(function(x){ return x.id!==c.id && !x.deletedAt && x.t4aSheetRow===rn && t4aNazwa(x.name)===komorka; })){ c.t4aSheetRow = null; return crmFindOrCreateT4ARow(c); }
+    if(!realRow && crmT4APodobny(c, rows[rn-2])) return crmPushT4ARowActual(c, rn);
     if(!realRow) throw new Error("w wierszu "+rn+" jest inna szkoła, a tej nie ma w arkuszu — nic nie nadpisuję");
     return crmPushT4ARowActual(c, realRow);
   });
@@ -16143,7 +16161,7 @@ function crmPullT4AStatuses(){
           mismatched.forEach(function(c){
             c = crmT4AZywy(c);
             var rn = crmT4AZnajdzWiersz(c, data2.values||[]);
-            if(rn){ c.t4aSheetRow = rn; c.t4aSheetName = t4aNazwa(c.name); toRefetch.push(c); }
+            if(rn){ c.t4aSheetRow = rn; c.t4aSheetName = t4aNazwa(data2.values[rn-2][0]); toRefetch.push(c); }
             else { console.warn("crmPullT4AStatuses: nie znaleziono wiersza dla kontaktu w arkuszu Tomka:", c.name); }
           });
           if(!toRefetch.length){
@@ -16285,10 +16303,12 @@ function t4aCliPushRow(r){
     r = t4aCliZywy(r);
     var komorka = r.sheetRow ? t4aNazwa((rows[r.sheetRow-2]||[])[0]) : "";
     var rn = (komorka && (komorka===nazwa || komorka===r.sheetName)) ? r.sheetRow : 0;
-    for(var i=0;i<rows.length && !rn;i++){
-      if(t4aNazwa(rows[i][0])!==nazwa) continue;
-      if(!state.t4aClients.some(function(x){ return x.id!==r.id && x.sheetRow===i+2 && t4aNazwa(x.nazwaStudia)===nazwa; })) rn = i+2;
-    }
+    [nazwa, r.sheetName].forEach(function(n){ // potem nazwa ostatnio widziana w arkuszu (zmieniona w aplikacji)
+      for(var i=0;n && i<rows.length && !rn;i++){
+        if(t4aNazwa(rows[i][0])!==n) continue;
+        if(!state.t4aClients.some(function(x){ return x.id!==r.id && x.sheetRow===i+2 && (t4aNazwa(x.nazwaStudia)===n || x.sheetName===n); })) rn = i+2;
+      }
+    });
     var nasz = state.t4aClients.some(function(x){ return x.id!==r.id && x.sheetRow===r.sheetRow && t4aNazwa(x.nazwaStudia)===komorka; }); // patrz crmPushT4ARow
     if(!rn && r.sheetRow && komorka && !nasz) throw new Error("w wierszu "+r.sheetRow+" jest inny klient, a tego nie ma w arkuszu — nic nie nadpisuję");
     if(!rn) rn = t4aPustyWiersz(rows);
@@ -16408,7 +16428,7 @@ function crmT4AChecklistHtml(c){
   } else if(syncState==="syncing"){
     statusLine = '<div style="font-size:11.5px; color:var(--muted); margin-top:8px">Synchronizuję z arkuszem…</div>';
   } else if(syncState==="error"){
-    statusLine = '<div style="font-size:11.5px; color:var(--danger); margin-top:8px">Błąd synchronizacji — ponawiam automatycznie co 45 sek.</div>';
+    statusLine = '<div style="font-size:11.5px; color:var(--danger); margin-top:8px">Błąd synchronizacji — '+(crmT4APowod[c.id] ? escapeHtml(crmT4APowod[c.id])+'. Popraw nazwę w aplikacji lub w arkuszu, żeby były takie same.' : 'ponawiam automatycznie co 45 sek.')+'</div>';
   } else if(c.t4aDirty){
     statusLine = '<div style="font-size:11.5px; color:var(--accent); margin-top:8px">⏳ Oczekuje na wysłanie do arkusza Tomka…</div>';
   } else if(c.t4aSheetRow){
@@ -16684,7 +16704,7 @@ function saveCrmModal(){
         c.lastContact = lastContact;
       }
       c.name=name; c.contactPerson=contactPerson; c.city=city; c.ig=ig; c.fb=fb; c.website=website; c.email=email; c.phone=phone; c.notes=notes; c.category=category; c.system=system; c.status=status; c.hot=hot;
-      if(c.t4aSheetRow){ if(!c.t4aSheetName) c.t4aSheetName = t4aNazwa(ctx.name); c.t4aDirty = true; crmSyncT4ARow(c); }
+      if(c.t4aSheetRow){ if(!c.t4aSheetName && t4aNazwa(ctx.name)!==t4aNazwa(name)) c.t4aSheetName = t4aNazwa(ctx.name); c.t4aDirty = true; crmSyncT4ARow(c); }
     }
   } else {
     var newC = {id:uid("crmc"), name:name, contactPerson:contactPerson, city:city, ig:ig, fb:fb, website:website, email:email, phone:phone, notes:notes, category:category, system:system, statusT4A:null, status:status||null, lastContact:lastContact||"", taggedAt: status ? todayStr() : null, hot:hot, deletedAt:null, importedAt:todayStr()};
@@ -16836,8 +16856,10 @@ function crmPickSheet(sheetName){
   var range = XLSX.utils.decode_range(ws['!ref']);
   var rows = [];
   // kolumny z linkami (ig/fb/strona) wg nagłówka — tylko tam bierzemy adres zamiast tekstu komórki
-  var naglowki = [];
-  for(var H=range.s.c; H<=range.e.c; H++){ var hc = ws[XLSX.utils.encode_cell({r:range.s.r,c:H})]; naglowki.push(hc && hc.v!=null ? String(hc.v) : ""); }
+  var naglowki = [], wierszNagl = range.s.r;
+  var pusty = function(R){ for(var C=range.s.c; C<=range.e.c; C++){ var k = ws[XLSX.utils.encode_cell({r:R,c:C})]; if(k && k.v!=null && String(k.v).trim()!=="") return false; } return true; };
+  while(wierszNagl<range.e.r && pusty(wierszNagl)) wierszNagl++; // puste wiersze nad nagłówkiem
+  for(var H=range.s.c; H<=range.e.c; H++){ var hc = ws[XLSX.utils.encode_cell({r:wierszNagl,c:H})]; naglowki.push(hc && hc.v!=null ? String(hc.v) : ""); }
   var mapaKol = crmMapColumns(naglowki), linkCols = {};
   ["ig","fb","website"].forEach(function(k){ if(mapaKol[k]!=null) linkCols[range.s.c+mapaKol[k]] = true; });
   for(var R=range.s.r; R<=range.e.r; R++){
@@ -18300,7 +18322,7 @@ function init(){
   load();
   renderAll();
   injectCrosshairCSS();
-  setInterval(function(){ crmT4ALastPull = Date.now(); crmPullT4AStatuses(); crmFlushPendingT4ASync(); }, 45000);
+  setInterval(function(){ crmT4ALastPull = Date.now(); crmPullT4AStatuses(); crmFlushPendingT4ASync(); t4aCliFlushPendingSync(); }, 45000);
 }
 init();
 </script>
