@@ -922,11 +922,11 @@ function drogaComputeTydzienWiadomosci(){
 }
 // Ostatnie n dni roboczych (najnowszy pierwszy, dziś włącznie) — do listy "zaznacz wstecz".
 function drogaRecentWorkdays(n){
-  var out = [];
-  var cursor = drogaIsWorkDay(todayStr()) ? todayStr() : drogaLastWorkDayBefore(todayStr());
-  while(cursor && out.length<n){
-    out.push(cursor);
-    cursor = drogaLastWorkDayBefore(cursor);
+  // 2026-12-24 — dni oznaczone jako wolne też zostają na liście, inaczej nie dało się cofnąć oznaczenia
+  var out = [], d = new Date(todayStr()+"T00:00:00");
+  while(out.length<n){
+    if(d.getDay()%6!==0) out.push(d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"));
+    d.setDate(d.getDate()-1);
   }
   return out;
 }
@@ -3301,7 +3301,7 @@ function renderImieniny(el){
   }
 
   for(var m=0; m<12; m++){
-    var dim = daysInMonth(2026, m+1);
+    var dim = daysInMonth(2028, m+1); // rok przestępny — inaczej wpis z 29.02 nie był nigdzie widoczny
     var monthHtml = "";
     var any = false;
     for(var d=1; d<=dim; d++){
@@ -3440,16 +3440,20 @@ function birthdayMD(b){
   var dt = new Date(b.date+"T00:00:00");
   return {m: dt.getMonth(), d: dt.getDate()};
 }
+// 2026-12-24 — urodziny 29.02 w roku nieprzestępnym obchodzimy 28.02 (wcześniej nigdy nie były „dziś”)
+function birthdayDayInYear(md, y){ return Math.min(md.d, daysInMonth(y, md.m+1)); }
 function birthdayIsToday(b){
   var t = new Date();
   var md = birthdayMD(b);
+  md.d = birthdayDayInYear(md, t.getFullYear());
   return md.m===t.getMonth() && md.d===t.getDate();
 }
 function birthdayNextOccurrence(b){
   var t = new Date(); t.setHours(0,0,0,0);
   var md = birthdayMD(b);
-  var next = new Date(t.getFullYear(), md.m, md.d);
-  if(next < t) next = new Date(t.getFullYear()+1, md.m, md.d);
+  var y = t.getFullYear();
+  var next = new Date(y, md.m, birthdayDayInYear(md, y));
+  if(next < t) next = new Date(y+1, md.m, birthdayDayInYear(md, y+1));
   return next;
 }
 function birthdaysSortedUpcoming(list){
@@ -9887,6 +9891,9 @@ function clientOpsScheduleFollowupConsultations(clientId, launchDate){
   state.clientOps.tasks = state.clientOps.tasks.filter(function(t){
     return !(t.clientId===clientId && t.auto && !t.done && CLIENT_OPS_REACTIVE_TASK_TYPES.indexOf(t.type)!==-1);
   });
+  // 2026-12-24 — odznaczenie i ponowne odhaczenie startu kampanii dodawało drugi raz konsultację już odbytą w tej umowie
+  var odbyte = {};
+  state.clientOps.tasks.forEach(function(t){ if(t.clientId===clientId && t.auto && t.done && t.date>=(c.startKampanii||"")) odbyte[t.type] = true; });
   var end = computeKoniecDate(c); // "" dla bezterminowej — wtedy bez spotkania końcowego
   var checkpoints = [
     {type:"konsultacja_7dni", date:coAddDays(launchDate,7), title:CLIENT_OPS_TASK_TYPE_LABEL.konsultacja_7dni},
@@ -9895,11 +9902,12 @@ function clientOpsScheduleFollowupConsultations(clientId, launchDate){
   ];
   var added = 0;
   checkpoints.forEach(function(cp){
+    if(odbyte[cp.type]) return;
     if(end && cp.date >= coAddDays(end,-3)) return; // zbyt blisko końca, pokrywa się ze spotkaniem końcowym
     state.clientOps.tasks.push({id:uid("cot"), clientId:clientId, type:cp.type, title:cp.title, opis:"", date:coShiftWeekend(cp.date), time:null, done:false, doneAt:null, result:"", auto:true, createdAt:todayStr()});
     added++;
   });
-  if(end){
+  if(end && !odbyte.spotkanie_koncowe){
     state.clientOps.tasks.push({id:uid("cot"), clientId:clientId, type:"spotkanie_koncowe", title:CLIENT_OPS_TASK_TYPE_LABEL.spotkanie_koncowe, opis:"", date:coShiftWeekend(coAddDays(end,-3)), time:null, done:false, doneAt:null, result:"", auto:true, createdAt:todayStr()});
     added++;
   }
