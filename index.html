@@ -4002,7 +4002,7 @@ function addBrand(){
   save(); renderAll();
 }
 function autoPublishPastPosts(){
-  if(!window.__daneZSerwera) return; // na niepełnych danych dopisywałoby drugie wpisy w planie publikacji
+  if(!window.__daneZSerwera || !daneZDzis("posty")) return; // na niepełnych danych dopisywałoby drugie wpisy w planie publikacji
   var today = todayStr();
   var changed = false;
   state.posts.forEach(function(p){
@@ -7186,7 +7186,7 @@ function ensureRecurringFirmoweEntries(){
   if(!window.__daneZSerwera) return; // 2026-12-22: przed odczytem z chmury kopiowałoby z niepełnych danych i oznaczało miesiąc jako gotowy
   var curYm = todayStr().slice(0,7);
   if(!state.financeSeededMonths) state.financeSeededMonths = {};
-  if(state.financeSeededMonths[curYm]) return;
+  if(state.financeSeededMonths[curYm] || !daneZDzis("finanse")) return;
   state.financeSeededMonths[curYm] = true;
   var existingNames = {};
   state.financeEntries.filter(function(e){ return e.month===curYm && e.category==="firmowe"; }).forEach(function(e){ existingNames[e.name]=true; });
@@ -8137,16 +8137,17 @@ function autoRolloverWeeklyTasks(){
   if(changed) save();
 }
 var zadOstatniTydzien = null, zadOstatniMiesiac = null;
-// 2026-12-24 — karta otwarta od wczoraj (uśpiony laptop) przenosiła zadania na nowy tydzień na starych danych i zapisem całego
-// rekordu cofała to, co w tym czasie odhaczono na telefonie. Pierwszego dnia po zmianie daty najpierw świeży odczyt z serwera.
-var zadOdczytProba = 0;
-function zadaniaZDzis(){
-  if(!window.__daneZSerwera || !window.__odczytajZadania || window.__zadaniaZDnia===todayStr()) return true;
-  if(Date.now()-zadOdczytProba>10000){ zadOdczytProba = Date.now(); window.__odczytajZadania(); }
+// 2026-12-24 — karta otwarta od wczoraj (uśpiony laptop) robiła automatyczne zapisy po zmianie daty na starych danych: przeniesienie
+// zadań na nowy tydzień, post „opublikowany” po terminie, wydatki firmowe na nowy miesiąc. Zapis całego rekordu cofał to, co w tym
+// czasie zmieniono na telefonie. Po zmianie daty najpierw świeży odczyt z serwera. co: "zadania" | "posty" | "finanse"
+var dzisProba = {};
+function daneZDzis(co){
+  if(!window.__daneZSerwera || !window.__odczytajZSerwera || window.__daneZDnia[co]===todayStr()) return true;
+  if(Date.now()-(dzisProba[co]||0)>10000){ dzisProba[co] = Date.now(); window.__odczytajZSerwera(co); }
   return false;
 }
 function renderZadania(el){
-  if(zadaniaZDzis()){ autoRolloverMonthlyTasks(); autoRolloverWeeklyTasks(); }
+  if(daneZDzis("zadania")){ autoRolloverMonthlyTasks(); autoRolloverWeeklyTasks(); }
   clientOpsExtendAllRecurringSeries();
   setTopActions('<button class="btn secondary" onclick="undoZad()">↺ Cofnij</button> <button class="btn" onclick="addTask()">+ Nowe zadanie</button>');
   var html = '<div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px">';
@@ -8214,7 +8215,7 @@ function renderZadania(el){
       }
       if(t.done) return false;
       var d = t.completedAt || t.createdAt;
-      // zaległe od razu widać w bieżącym tygodniu/miesiącu, także zanim data zadania zostanie przestawiona (patrz zadaniaZDzis)
+      // zaległe od razu widać w bieżącym tygodniu/miesiącu, także zanim data zadania zostanie przestawiona (patrz daneZDzis)
       if(d && scope==="tydzien" && d<weekDefault[0]) d = weekDefault[0];
       if(d && scope==="miesiac" && d.slice(0,7)<biezacyMies) d = biezacyMies+"-01";
       if(scope==="tydzien"){ if(d < tydzienOd || d > tydzienDo) return false; }
@@ -16341,7 +16342,7 @@ function crmReconcileT4AFromSheet(){
         if(!c){
           var city = (row[3]||"").toString().trim();
           var normName = normalizeName(name);
-          c = active.filter(function(x){ return wolny(x) && normalizeName(x.name)===normName && (!city || (x.city||"").trim()===city) && !t4aObca(x, row, true); })[0];
+          c = active.filter(function(x){ return wolny(x) && normalizeName(x.name)===normName && (!city || normalizeCityName(x.city)===normalizeCityName(city)) && !t4aObca(x, row, true); })[0];
           if(!c && city && normName.length>=4){
             // Dopasowanie tolerancyjne (2026-07-28): nazwa w arkuszu Tomka bywa skrócona
             // (np. bez miasta w nazwie, które w Bazie kontaktów jest dopisane) — przy
@@ -16352,7 +16353,7 @@ function crmReconcileT4AFromSheet(){
             c = active.filter(function(x){
               if(!wolny(x)) return false;
               // 2026-12-24 — samo „zawiera” łączyło „Dance” z „Dance Factory”; wiersz z dokładnie taką nazwą ma pierwszeństwo
-              return t4aPodobne(x.name, x.city, row) && !t4aObca(x, row) && !rows.some(function(w){ return t4aNazwa(w[0])===t4aNazwa(x.name) && normalizeCityName(w[3])===normalizeCityName(x.city); });
+              return t4aPodobne(x.name, x.city, row) && !t4aObca(x, row) && !rows.some(function(w){ return w!==row && t4aNazwa(w[0])===t4aNazwa(x.name) && normalizeCityName(w[3])===normalizeCityName(x.city); });
             })[0];
           }
           if(c){ c.t4aSheetRow = rowNum; c.t4aSheetName = t4aNazwa(name); c.t4aSheetCity = normalizeCityName(city); c.t4aSheetMail = t4aNazwa(row[4]); linkedNow++; }
@@ -21664,7 +21665,7 @@ import {
   getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut
 } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-auth.js";
 import {
-  initializeFirestore, doc, setDoc, onSnapshot, getDoc, collection, getDocs, writeBatch, waitForPendingWrites
+  initializeFirestore, doc, setDoc, onSnapshot, getDoc, collection, getDocs, writeBatch, waitForPendingWrites, query, limit
 } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
 import {
   getStorage, ref, uploadBytes, getDownloadURL
@@ -22042,15 +22043,6 @@ var tasksLastPushed = {}; // id -> JSON.stringify ostatniej wersji faktycznie za
 var tasksPushTimer = null;
 var pendingTasksPush = false;
 var tasksHasSyncedOnce = false;
-// Patrz zadaniaZDzis(): świeży odczyt zadań w karcie otwartej od poprzedniego dnia.
-window.__odczytajZadania = function(){
-  getDocs(tasksCol).then(function(snap){
-    if(snap.metadata.fromCache) return; // bez internetu — spróbujemy przy następnym odświeżeniu widoku
-    window.state.tasks = mergeSnapshotArray(snap, window.state.tasks, tasksLastPushed, pendingTasksPush);
-    window.__zadaniaZDnia = window.todayStr();
-    window.renderAll();
-  }).catch(function(err){ console.warn("Odczyt zadań po zmianie dnia nie powiódł się:", err); });
-};
 function tasksDirtyIds(){
   var ids = [];
   (window.state.tasks||[]).forEach(function(t){
@@ -22510,6 +22502,20 @@ function mergeSnapshotArray(snap, currentArray, lastPushedMap, czekaNaZapis){
   });
   return arr;
 }
+// Patrz daneZDzis(): świeży odczyt w karcie otwartej od poprzedniego dnia.
+window.__odczytajZSerwera = function(co){
+  var k = {zadania:[tasksCol, "tasks", tasksLastPushed, function(){ return pendingTasksPush; }],
+           posty:[postsCol, "posts", postsLastPushed, function(){ return pendingPostsPush; }],
+           finanse:[financeCol, "financeEntries", financeLastPushed, function(){ return pendingFinancePush; }]}[co];
+  // limit() robi z tego inne zapytanie niż nasłuch — na to samo SDK odpowiada z pamięci nasłuchu, nie pytając serwera
+  getDocs(query(k[0], limit(10000))).then(function(snap){
+    if(snap.metadata.fromCache) return; // bez internetu — spróbujemy przy następnym odświeżeniu widoku
+    var st = window.state;
+    st[k[1]] = mergeSnapshotArray(snap, st[k[1]], k[2], k[3]());
+    window.__daneZDnia[co] = window.todayStr();
+    window.renderAll();
+  }).catch(function(err){ console.warn("Odczyt po zmianie dnia ("+co+") nie powiódł się:", err); });
+};
 // mergeSnapshotArray, wersja dla map klucz->wartość (np. workspace_droga).
 function mergeSnapshotObject(snap, currentObj, lastPushedMap){
   var firstSync = !snapshotSyncedMaps.has(lastPushedMap);
@@ -23203,7 +23209,7 @@ function sluchajSerwera(ref, dalej, blad){
     bylSerwer = true; odebrane++;
     if(odebrane!==sluchane) return;
     window.__daneZSerwera = true;
-    window.__zadaniaZDnia = window.todayStr();
+    window.__daneZDnia = {zadania:window.todayStr(), posty:window.todayStr(), finanse:window.todayStr()};
     if(zapisPrzedOdczytem) setTimeout(scheduleFirestorePush, 0); // zmiany sprzed odczytu czekały na wysłanie
   }
   return onSnapshot(ref, {includeMetadataChanges:true}, function(snap){
