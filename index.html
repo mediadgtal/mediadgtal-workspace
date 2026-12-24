@@ -9826,6 +9826,10 @@ function clientOpsSeriaPoId(id){
   state.clientOps.clients.forEach(function(c){ (c.coRecurringSeries||[]).forEach(function(s){ if(s.id===id) out = s; }); });
   return out;
 }
+// 2026-12-24 — klient z cyklem i jego zadania przychodzą z innego urządzenia osobno, więc przez chwilę widać tylko jedno z nich.
+// Bywaly: terminy, które już tu były — jeśli zniknęły, ktoś je usunął i nie wolno ich dopisać z powrotem.
+// Poznane: kiedy pierwszy raz zobaczyliśmy cykl. Świeżemu dajemy czas, aż dojdą zadania, inaczej powstawały podwójne.
+var coTerminyBywale = {}, coCyklePoznane = null;
 function clientOpsSyncRecurringSeriesTasks(clientId){
   var c = state.clientOps.clients.filter(function(x){ return x.id===clientId; })[0];
   if(!c || !c.coRecurringSeries || c.status==="zakonczony") return 0;
@@ -9833,7 +9837,7 @@ function clientOpsSyncRecurringSeriesTasks(clientId){
   c.coRecurringSeries.forEach(function(series){
     if(!series.active) return;
     var existing = {}, ids = {};
-    state.clientOps.tasks.filter(function(t){ return t.seriesId===series.id; }).forEach(function(t){ existing[t.date]=true; ids[t.id]=true; });
+    state.clientOps.tasks.filter(function(t){ return t.seriesId===series.id; }).forEach(function(t){ existing[t.date]=true; ids[t.id]=true; coTerminyBywale[series.id+"|"+t.date]=true; });
     (series.excludedDates||[]).forEach(function(d){ existing[d]=true; });
     if(series.freq==="monthly" && +series.startDate.slice(8)>28){
       // Terminy dopisane przed 22.12.2026 uciekały (31.10 → 1.12 → 1.01…). Przestaw je na właściwe dni zamiast dopisywać drugie.
@@ -9851,18 +9855,26 @@ function clientOpsSyncRecurringSeriesTasks(clientId){
     clientOpsGenerateSeriesOccurrences(series).forEach(function(date){
       // 2026-12-22 — stałe id (seria+data): dwa urządzenia dopisujące ten sam termin tworzą jeden rekord, nie dwa
       var id = "cot_"+series.id+"_"+date;
-      if(date<today || existing[date] || ids[id]) return;
+      if(date<today || existing[date] || ids[id] || coTerminyBywale[series.id+"|"+date]) return;
       state.clientOps.tasks.push({id:id, clientId:clientId, seriesId:series.id, type:series.type,
         title:series.title, opis:series.opis, date:date, time:null, done:false, doneAt:null, result:"", auto:false, createdAt:today});
-      existing[date]=true; added++;
+      existing[date]=true; coTerminyBywale[series.id+"|"+date]=true; added++;
     });
   });
   return added;
 }
 function clientOpsExtendAllRecurringSeries(){
   if(!window.__daneZSerwera) return false; // przed odczytem z chmury lista zadań jest niepełna — powstałyby duble
-  var changed = false;
-  state.clientOps.clients.forEach(function(c){ if(clientOpsSyncRecurringSeriesTasks(c.id)>0) changed=true; });
+  var changed = false, pierwszy = !coCyklePoznane;
+  if(pierwszy) coCyklePoznane = {};
+  state.clientOps.clients.forEach(function(c){
+    var swiezy = false;
+    (c.coRecurringSeries||[]).forEach(function(q){
+      if(coCyklePoznane[q.id]==null) coCyklePoznane[q.id] = pierwszy ? 0 : Date.now();
+      if(Date.now()-coCyklePoznane[q.id]<15000) swiezy = true;
+    });
+    if(!swiezy && clientOpsSyncRecurringSeriesTasks(c.id)>0) changed=true;
+  });
   if(changed) save();
   return changed;
 }
@@ -10526,6 +10538,7 @@ function closeClientOpsTaskModal(){ var e=document.getElementById("coTaskModal")
 function saveClientOpsTaskModal(clientId, taskId){
   var title = document.getElementById("ctTitle").value.trim();
   if(!title) return;
+  if(taskId && !state.clientOps.tasks.some(function(x){ return x.id===taskId; })){ alert("To zadanie usunięto w międzyczasie na innym urządzeniu — nie ma czego zapisać."); return; }
   var type = document.getElementById("ctType").value;
   var opis = document.getElementById("ctOpis").value.trim();
   var date = document.getElementById("ctDate").value || todayStr();
@@ -14918,6 +14931,7 @@ function saveT4ACliModal(){
   var savedRow;
   if(ctx.rowId){
     var r = state.t4aClients.filter(function(x){ return x.id===ctx.rowId; })[0];
+    if(!r){ alert("Tego klienta usunięto w międzyczasie na innym urządzeniu — nie ma czego zapisać."); return; }
     if(r){
       pushT4ACliUndo({type:"editRow", rowId:r.id, prev:Object.assign({}, r)});
       if(r.sheetRow && !r.sheetName) r.sheetName = t4aNazwa(r.nazwaStudia); // żeby zmiana nazwy trafiła we właściwy wiersz
@@ -14942,7 +14956,7 @@ function saveT4ACliModal(){
       if(!t.client){ t.client = true; linked.t4aDirty = true; ceoAwardClientWonT4a(linked.name); crmSyncT4ARow(linked); }
     }
   } else if(vals.nazwaStudia){
-    registerClientMapPin(vals.nazwaStudia, vals.lokalizacja, vals.rodzaj, "app", null, "tool4arts");
+    registerClientMapPin(savedRow.nazwaStudia, savedRow.lokalizacja, savedRow.rodzaj, "app", null, "tool4arts");
   }
   closeT4ACliModal();
   save(); renderAll();
@@ -15213,6 +15227,7 @@ function saveClientRowModal(){
   var rows = state.clientsMonthly[ctx.ym];
   if(ctx.rowId){
     var r = rows.filter(function(x){ return x.id===ctx.rowId; })[0];
+    if(!r){ alert("Ten wpis usunięto w międzyczasie na innym urządzeniu — nie ma czego zapisać."); return; }
     if(r){
       pushKlienciUndo({type:"editRow", ym:ctx.ym, rowId:r.id, prev: Object.assign({}, r)});
       var bylaOplacona = r.faktura==="Opłacona";
@@ -15223,11 +15238,11 @@ function saveClientRowModal(){
     }
   } else {
     var row = mkClient(vals.nazwa, vals.lokalizacja, vals.faktura, vals.statusKlienta, vals.wynagrodzenie, vals.budzetRekl, vals.iloscWsp, vals.okresDni, vals.etapWsp, vals.startKampanii, vals.koniecKampanii, "", "", vals.notatki);
-    rows.push(row);
+    rows.push(row); r = row;
     pushKlienciUndo({type:"add", ym:ctx.ym, rowId:row.id});
     if(vals.faktura==="Opłacona") syncClientOpsPaymentFromInvoice(row, ctx.ym);
   }
-  registerClientMapPin(vals.nazwa, vals.lokalizacja, null, "app");
+  registerClientMapPin(r.nazwa, r.lokalizacja, null, "app"); // z zapisanego wpisu: nazwa mogła się zmienić na innym urządzeniu
   closeClientRowModal();
   save(); renderAll();
 }
