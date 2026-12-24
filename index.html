@@ -2114,6 +2114,13 @@ function nieruszone(start, teraz, idPol){ return !!start && [].concat(idPol).eve
 function przywrocNieruszone(rek, przed, start, teraz, pola){
   Object.keys(pola).forEach(function(k){ if(nieruszone(start, teraz, pola[k])){ if(przed[k]===undefined) delete rek[k]; else rek[k] = przed[k]; } });
 }
+// Rekord z otwartego okna usunięto w tym czasie na innym urządzeniu (na stałe albo do Kosza): powiedz o tym i zostaw okno z wpisanym
+// tekstem. Wcześniej okno zamykało się bez słowa, a zmiany przepadały.
+function usunietyWMiedzyczasie(rek){
+  if(rek && !rek.deletedAt) return false;
+  alert(rek ? "Ten wpis usunięto w międzyczasie na innym urządzeniu — jest w Koszu. Najpierw go przywróć, potem zapisz." : "Ten wpis usunięto w międzyczasie na innym urządzeniu — nie ma czego zapisać.");
+  return true;
+}
 function poEdycji(stos, rek){ if(stos.length) stos[stos.length-1].next = JSON.parse(JSON.stringify(rek)); }
 function cofnijPola(rek, a, klucze){
   klucze.forEach(function(k){ if(!a.next || JSON.stringify(rek[k])===JSON.stringify(a.next[k])) rek[k] = a.prev[k]; });
@@ -3608,6 +3615,7 @@ function saveBirthdayModal(){
   if(!state.birthdays) state.birthdays = [];
   if(ctx.id){
     var b = state.birthdays.filter(function(x){return x.id===ctx.id;})[0];
+    if(usunietyWMiedzyczasie(b)) return;
     if(b){ b.name=poleOkna("bdName",name,b.name); b.date=poleOkna("bdDate",date,b.date); b.relation=poleOkna("bdRelation",relation,b.relation); b.notes=poleOkna("bdNotes",notes,b.notes); }
   } else {
     state.birthdays.push({id:uid("bday"), name:name, date:date, relation:relation, notes:notes, wishesSentYear:null});
@@ -4247,6 +4255,7 @@ function saveCCModal(){
   var ctx = window.__ccModalCtx || {};
   if(ctx.id){
     var r = state.contentCalendar.filter(function(x){return x.id===ctx.id;})[0];
+    if(usunietyWMiedzyczasie(r)) return;
     if(r){ r.date=poleOkna("ccDate",date,r.date); r.day=weekdayFullPL(r.date); r.format=poleOkna("ccFormat",format,r.format); r.category=poleOkna("ccCategory",category,r.category); r.topic=poleOkna("ccTopic",topic,r.topic); r.haslo=poleOkna("ccHaslo",haslo,r.haslo); }
   } else {
     var newEntry = {id:uid("cc"), brand:ctx.brand, date:date, day:day, format:format, category:category, topic:topic, haslo:haslo};
@@ -5684,6 +5693,7 @@ function savePostModal(){
   var p;
   if(ctx.id){
     p = state.posts.filter(function(x){return x.id===ctx.id;})[0];
+    if(usunietyWMiedzyczasie(p)) return;
     if(p){
       prevStage = p.stage;
       // 2026-12-23 — pole nieruszone w oknie zostawia aktualną wartość; wcześniej „Zapisz” cofało zmiany z telefonu i status po publikacji
@@ -7700,6 +7710,7 @@ function saveDebtModal(){
   if(!state.debts) state.debts = [];
   if(ctx.id){
     var d = state.debts.filter(function(x){ return x.id===ctx.id; })[0];
+    if(usunietyWMiedzyczasie(d)) return;
     if(d){
       var przed = Object.assign({}, d);
       d.name=name; d.principal=principal; d.startDate=startDate; d.note=note;
@@ -7810,6 +7821,7 @@ function saveFinanceModal(){
   var ctx = window.__financeModalCtx || {};
   if(ctx.id){
     var e = state.financeEntries.filter(function(x){ return x.id===ctx.id; })[0];
+    if(usunietyWMiedzyczasie(e)) return;
     if(e){
       // 2026-12-24 — pola nieruszone w oknie zostają takie, jak przyszły w tym czasie z innego urządzenia
       var przed = Object.assign({}, e);
@@ -8403,6 +8415,7 @@ function saveTaskModal(){
     var recurDay = +document.getElementById("tmRecurDay").value;
     if(ctx.id){
       var t = state.tasks.filter(function(x){return x.id===ctx.id;})[0];
+      if(usunietyWMiedzyczasie(t)) return;
       if(t){
         pushZadUndo({type:"edit", id:t.id, prev:{title:t.title, category:t.category, scope:t.scope, createdAt:t.createdAt, completedAt:t.completedAt, recurWeekday:(t.recurWeekday!=null?t.recurWeekday:null)}});
         var przed1 = Object.assign({}, t);
@@ -8421,6 +8434,7 @@ function saveTaskModal(){
     var date = document.getElementById("tmDate").value || todayStr();
     if(ctx.id){
       var t2 = state.tasks.filter(function(x){return x.id===ctx.id;})[0];
+      if(usunietyWMiedzyczasie(t2)) return;
       if(t2){
         pushZadUndo({type:"edit", id:t2.id, prev:{title:t2.title, category:t2.category, scope:t2.scope, createdAt:t2.createdAt, completedAt:t2.completedAt, recurWeekday:(t2.recurWeekday!=null?t2.recurWeekday:null)}});
         var przed2 = Object.assign({}, t2);
@@ -8945,6 +8959,7 @@ function saveEventModal(){
     var koniecDnia = endDateIn>date ? endDateIn : null; // 2026-12-24 — data i godzina zakończenia przepadały
     if(ctx.existing){
       var t = state.events.filter(function(x){return x.id===ctx.id;})[0];
+      if(usunietyWMiedzyczasie(t)) return;
       if(t){
         var kal = document.getElementById("evmCal"), byl = Array.from(kal.options).findIndex(function(o){ return o.defaultSelected; });
         if(poleOkna("evmDate",1,0) || poleOkna("evmEndDate",1,0)){ t.date=date; t.endDate=koniecDnia; } else date = t.date;
@@ -16796,6 +16811,7 @@ function saveCrmModal(){
   var ctx = __crmModalCtx || {};
   if(ctx.id){
     var c = state.crmContacts.filter(function(x){ return x.id===ctx.id; })[0];
+    if(usunietyWMiedzyczasie(c)) return;
     if(c){
       // 2026-12-22 — pole nieruszone w oknie zostawia aktualną wartość: „Wysłano follow-up dziś” w tym oknie
       // zmienia datę i notatki, a „Zapisz” cofało je do stanu z chwili otwarcia.
@@ -16881,7 +16897,7 @@ function crmInlineSaveNote(id, value){
 }
 function saveCrmNoteModal(id){
   var c = state.crmContacts.filter(function(x){ return x.id===id; })[0];
-  if(!c) return;
+  if(usunietyWMiedzyczasie(c)) return;
   var el = document.getElementById("cnText");
   if(!el) return;
   if(el.value===el.defaultValue){ closeCrmNoteModal(); return; }
