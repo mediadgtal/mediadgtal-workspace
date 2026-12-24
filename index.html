@@ -3354,6 +3354,11 @@ function openImieninyExtraModal(opts){
   document.body.insertAdjacentHTML("beforeend", html);
   window.__imieninyExtraCtx = opts;
 }
+// Pole okna, którego nikt tu nie ruszył, zostawia to, co jest teraz w danych (mogło się zmienić na innym urządzeniu).
+function poleOkna(id, wpisane, zapisane){
+  var e = document.getElementById(id);
+  return e && e.value===e.defaultValue ? zapisane : wpisane;
+}
 function closeImieninyExtraModal(){
   var m = document.getElementById("imieninyExtraModal");
   if(m) m.remove();
@@ -3370,7 +3375,7 @@ function saveImieninyExtraModal(){
   if(!state.imieninyExtra) state.imieninyExtra = [];
   if(ctx.id){
     var x = state.imieninyExtra.filter(function(v){return v.id===ctx.id;})[0];
-    if(x){ x.name=name; x.date=date; x.relation=relation; x.notes=notes; }
+    if(x){ x.name=poleOkna("ieName",name,x.name); x.date=poleOkna("ieDate",date,x.date); x.relation=poleOkna("ieRelation",relation,x.relation); x.notes=poleOkna("ieNotes",notes,x.notes); }
   } else {
     state.imieninyExtra.push({id:uid("imie"), name:name, date:date, relation:relation, notes:notes});
   }
@@ -3552,7 +3557,7 @@ function saveBirthdayModal(){
   if(!state.birthdays) state.birthdays = [];
   if(ctx.id){
     var b = state.birthdays.filter(function(x){return x.id===ctx.id;})[0];
-    if(b){ b.name=name; b.date=date; b.relation=relation; b.notes=notes; }
+    if(b){ b.name=poleOkna("bdName",name,b.name); b.date=poleOkna("bdDate",date,b.date); b.relation=poleOkna("bdRelation",relation,b.relation); b.notes=poleOkna("bdNotes",notes,b.notes); }
   } else {
     state.birthdays.push({id:uid("bday"), name:name, date:date, relation:relation, notes:notes, wishesSentYear:null});
   }
@@ -4188,7 +4193,7 @@ function saveCCModal(){
   var ctx = window.__ccModalCtx || {};
   if(ctx.id){
     var r = state.contentCalendar.filter(function(x){return x.id===ctx.id;})[0];
-    if(r){ r.date=date; r.day=day; r.format=format; r.category=category; r.topic=topic; r.haslo=haslo; }
+    if(r){ r.date=poleOkna("ccDate",date,r.date); r.day=weekdayFullPL(r.date); r.format=poleOkna("ccFormat",format,r.format); r.category=poleOkna("ccCategory",category,r.category); r.topic=poleOkna("ccTopic",topic,r.topic); r.haslo=poleOkna("ccHaslo",haslo,r.haslo); }
   } else {
     var newEntry = {id:uid("cc"), brand:ctx.brand, date:date, day:day, format:format, category:category, topic:topic, haslo:haslo};
     state.contentCalendar.push(newEntry);
@@ -14013,7 +14018,7 @@ function saveMapPinModal(id){
   if(!state.clientMapPins) state.clientMapPins = [];
   if(id){
     var p = state.clientMapPins.filter(function(x){ return x.id===id; })[0];
-    if(p){ p.name=name; p.city=city; p.category=category; }
+    if(p){ p.name=poleOkna("mpName",name,p.name); p.city=poleOkna("mpCity",city,p.city); p.category=poleOkna("mpCategory",category,p.category); }
   } else {
     state.clientMapPins.push({id:uid("cmp"), name:name, city:city, category:category, source:"app", mode:clientMapFilter});
   }
@@ -15584,6 +15589,14 @@ function t4aRdzenNazwy(nazwa, miasto){
   var slowa = function(v){ return " "+normalizeName(v).replace(/[^a-z0-9]+/g," ").trim()+" "; };
   return slowa(nazwa).replace(slowa(miasto)," ").split(" ").filter(function(w){ return w && ["studio","szkola","akademia","tanca","tancow"].indexOf(w)===-1; }).join(" ");
 }
+// 2026-12-24 — wiersz o pasującej nazwie to jednak inna szkoła, gdy przeczy temu e-mail albo (bez e-maili) miasto.
+// To samo miasto rozstrzyga na „nasza” tylko przy dokładnie tej samej nazwie.
+function t4aObca(x, w, dokladna){
+  var a = normalizeCityName(x.city), b = normalizeCityName(w[3]), ea = t4aNazwa(x.email), eb = t4aNazwa(w[4]);
+  if(dokladna && a && a===b) return false;
+  if(ea && eb) return ea!==eb;
+  return !!a && !!b && a.indexOf(b)===-1 && b.indexOf(a)===-1;
+}
 function crmReconcileT4AFromSheet(){
   if(!window.__gcalToken){ alert('Połącz się z Google (przycisk "Połącz z Google" u góry), żeby sprawdzić arkusz Tomka.'); return; }
   crmT4AReconcileStatus = "loading";
@@ -15606,13 +15619,13 @@ function crmReconcileT4AFromSheet(){
         if(!name) return;
         // 2026-12-22 — sam numer wiersza nie wystarcza: po wstawieniu wiersza przez Tomka kontakty dostawały
         // statusy i notatki sąsiedniej szkoły. Numer liczy się tylko, gdy zgadza się też nazwa.
-        var pasuje = function(x, nazwa){ return normalizeName(nazwa)===normalizeName(x.name) || (!!x.t4aSheetName && t4aNazwa(nazwa)===x.t4aSheetName); };
-        var wolny = function(x){ return !x.t4aSheetRow || !pasuje(x, (rows[x.t4aSheetRow-2]||[])[0]); };
-        var c = active.filter(function(x){ return x.t4aSheetRow===rowNum && pasuje(x, name); })[0];
+        var pasuje = function(x, w){ return (normalizeName(w[0])===normalizeName(x.name) || (!!x.t4aSheetName && t4aNazwa(w[0])===x.t4aSheetName)) && !t4aObca(x, w, true); };
+        var wolny = function(x){ return !x.t4aSheetRow || !pasuje(x, rows[x.t4aSheetRow-2]||[]); };
+        var c = active.filter(function(x){ return x.t4aSheetRow===rowNum && pasuje(x, row); })[0];
         if(!c){
           var city = (row[3]||"").toString().trim();
           var normName = normalizeName(name);
-          c = active.filter(function(x){ return wolny(x) && normalizeName(x.name)===normName && (!city || (x.city||"").trim()===city); })[0];
+          c = active.filter(function(x){ return wolny(x) && normalizeName(x.name)===normName && (!city || (x.city||"").trim()===city) && !t4aObca(x, row, true); })[0];
           if(!c && city && normName.length>=4){
             // Dopasowanie tolerancyjne (2026-07-28): nazwa w arkuszu Tomka bywa skrócona
             // (np. bez miasta w nazwie, które w Bazie kontaktów jest dopisane) — przy
@@ -15622,7 +15635,7 @@ function crmReconcileT4AFromSheet(){
             // (Baza kontaktów) nigdy się nie łączyły mimo oczywistej zgodności.
             c = active.filter(function(x){
               if(!wolny(x)) return false;
-              if((x.city||"").trim() !== city) return false;
+              if((x.city||"").trim() !== city || t4aObca(x, row)) return false;
               // 2026-12-24 — samo „jedna nazwa zawiera drugą” łączyło „Dance” z „Dance Factory” i następny zapis kasował
               // dane tamtej szkoły. Nazwy mogą się różnić tylko miastem albo słowem typu „studio”, a dokładny wiersz ma pierwszeństwo.
               var xr = t4aRdzenNazwy(x.name, city);
@@ -16151,6 +16164,7 @@ function saveCrmNoteModal(id){
   if(!c) return;
   var el = document.getElementById("cnText");
   if(!el) return;
+  if(el.value===el.defaultValue){ closeCrmNoteModal(); return; }
   pushCrmUndo({type:"edit", id:c.id, prev:{name:c.name, city:c.city, ig:c.ig, fb:c.fb, website:c.website, email:c.email, phone:c.phone, notes:c.notes, category:c.category, system:c.system}});
   c.notes = el.value.trim();
   closeCrmNoteModal();
