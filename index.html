@@ -485,6 +485,19 @@
   .ideas-box{margin-top:22px}
   .ideas-input-row{display:flex; gap:10px; margin-bottom:10px}
   .idea-item{padding:9px 4px; border-bottom:1px solid var(--border); font-size:13px; color:var(--muted-light)}
+  .tag-plan-gotowe{background:#24303a; color:#7fb6e0}
+  .tag-plan-now{background:var(--accent); color:#1a1720; font-size:11px; margin-left:6px}
+  .plan-week-now{border-color:var(--accent)}
+  .plan-set select{width:auto; min-width:70px; padding:4px 28px 4px 10px; margin-left:4px; font-size:12.5px}
+  .plan-row{display:flex; align-items:center; gap:12px; padding:8px 6px; border-top:1px solid var(--border); cursor:pointer; flex-wrap:wrap}
+  .plan-row:hover{background:rgba(255,255,255,.03)}
+  .plan-row-date{flex:0 0 120px; color:var(--muted-light); font-size:12.5px}
+  .plan-row-title{flex:1 1 240px; font-size:13.5px}
+  .plan-row-tags{display:flex; gap:6px; align-items:center; flex-wrap:wrap}
+  .plan-cat-missing{width:auto; padding:3px 6px; font-size:12px; border-color:#e0b060; color:#e0b060}
+  .plan-slot{display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding:10px; margin-top:6px; border:1px dashed var(--border); border-radius:10px; font-size:13px}
+  .plan-pick{display:flex; justify-content:space-between; align-items:flex-start; gap:10px; padding:9px 6px; border-bottom:1px solid var(--border); cursor:pointer; font-size:13px}
+  .plan-pick:hover{background:rgba(255,255,255,.04)}
   .idea-item:last-child{border-bottom:none}
 
   ::-webkit-scrollbar{width:10px; height:10px}
@@ -3122,6 +3135,8 @@ function renderDashboard(el){
     html += '<button class="btn small" onclick="crmSubview=\'outreach\'; switchTab(\'crm\')">'+(q && sent>=q ? 'Zobacz listę' : (q ? 'Kontynuuj →' : 'Ułóż listę →'))+'</button></div>';
   })();
 
+  html += renderDashPlanCard();
+
   html += '<div class="card"><h3>Dziś w kalendarzu</h3>';
   if(gcalConnected && gcalDashboardCache && gcalDashboardCache.blad) html += '<div class="stub-note">Nie udało się pobrać wszystkich wydarzeń z Google. <button class="linklike" onclick="gcalDashboardCache=null; renderAll()">Spróbuj ponownie</button></div>';
   if(gcalLoadingDash){ html += '<div class="empty">Synchronizuję z Google Calendar…</div>'; }
@@ -4018,6 +4033,7 @@ function renderPosty(el){
   var html = '<div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px">';
   html += '<div class="tabsw" style="margin-bottom:0">'+
     '<button class="'+(postySubtab==="pulpit"?"active":"")+'" onclick="setPostySub(\'pulpit\')">Pulpit</button>'+
+    '<button class="'+(postySubtab==="planer"?"active":"")+'" onclick="setPostySub(\'planer\')">Planer</button>'+
     '<button class="'+(postySubtab==="kalendarz"?"active":"")+'" onclick="setPostySub(\'kalendarz\')">Kalendarz publikacji</button>'+
     '<button class="'+(postySubtab==="zaplanowane"?"active":"")+'" onclick="setPostySub(\'zaplanowane\')">Zaplanowane</button>'+
     '<button class="'+(postySubtab==="hasla"?"active":"")+'" onclick="setPostySub(\'hasla\')">Hasła</button>'+
@@ -4058,7 +4074,8 @@ function renderPosty(el){
     html += '</div>';
   }
 
-  if(postySubtab==="kalendarz"){ html += renderPostyKalendarz(); }
+  if(postySubtab==="planer"){ html += renderPostyPlaner(); }
+  else if(postySubtab==="kalendarz"){ html += renderPostyKalendarz(); }
   else if(postySubtab==="zaplanowane"){ html += renderPostyZaplanowane(); }
   else if(postySubtab==="hasla"){ html += renderPostyHasla(); }
   else if(postySubtab==="kategorie"){ html += renderPostyBaza(); }
@@ -4866,11 +4883,22 @@ function renderPostyBaza(){
       '<button class="btn secondary small" onclick="addIdeaCategory()">+ Kategoria</button>'+
       '<button class="btn small" onclick="openIdeaModal({brand:\''+jsAttrStr(b)+'\'})">+ Dodaj pomysł</button>'+
     '</div></div>';
+  var freeByCat = {}, freeAll = 0, pubAll = 0;
+  state.posts.forEach(function(p){
+    if(p.deletedAt || p.brand!==b) return;
+    if(p.stage==="pomysl"){
+      if(ideaIsUsed(p)){ pubAll++; return; }
+      var k = cats.indexOf(p.category)!==-1 ? p.category : "Pozostałe";
+      freeByCat[k] = (freeByCat[k]||0)+1; freeAll++;
+    } else if(p.stage==="opublikowany" || p.stage==="zaplanowany"){ pubAll++; }
+  });
   html += '<div class="chiprow">';
   chips.forEach(function(c){
-    html += '<span class="chip'+(bazaCategoryFilter===c?" active":"")+'" onclick="setBazaCategoryFilter(\''+jsAttrStr(c)+'\')">'+escapeHtml(c)+'</span>';
+    var n = c==="Wszystkie" ? freeAll : (c==="Opublikowane" ? pubAll : (freeByCat[c]||0));
+    html += '<span class="chip'+(bazaCategoryFilter===c?" active":"")+'" onclick="setBazaCategoryFilter(\''+jsAttrStr(c)+'\')">'+escapeHtml(c)+' <span style="opacity:.6">'+n+'</span></span>';
   });
   html += '</div>';
+  if(!pub) html += '<div style="color:var(--muted); font-size:12.5px; margin:-4px 0 12px">Liczby przy kategoriach = wolne tematy. Temat sam przechodzi do „Opublikowane” po publikacji posta z tą kategorią. Plan tygodni znajdziesz w zakładce <button class="linklike" onclick="setPostySub(\'planer\')">Planer</button>.</div>';
   cats.forEach(function(cat){
     if(!pub && bazaCategoryFilter!=="Wszystkie" && bazaCategoryFilter!==cat) return;
     var items = state.posts.filter(function(p){
@@ -4882,7 +4910,9 @@ function renderPostyBaza(){
       (pub ? '' : '<div><button class="linklike" onclick="renameIdeaCategory(\''+jsAttrStr(cat)+'\')">Zmień nazwę</button> '+
         '<button class="linklike danger" onclick="deleteIdeaCategory(\''+jsAttrStr(cat)+'\')">Usuń kategorię</button></div>')+
       '</div>';
-    if(!items.length){ html += '<div class="empty">'+(pub?'Brak opublikowanych pomysłów w tej kategorii.':'Brak pomysłów w tej kategorii jeszcze.')+'</div>'; }
+    if(pub){
+      html += bazaPublishedListHtml(b, items, function(p){ return p.category===cat; });
+    } else if(!items.length){ html += '<div class="empty">Brak pomysłów w tej kategorii jeszcze.</div>'; }
     else{ items.forEach(function(p){ html += ideaItemHtml(p, pub); }); }
     html += '</div>';
   });
@@ -4890,12 +4920,43 @@ function renderPostyBaza(){
     var rest = state.posts.filter(function(p){
       return !p.deletedAt && p.brand===b && p.stage==="pomysl" && cats.indexOf(p.category)===-1 && ideaIsUsed(p)===pub;
     });
-    html += '<div class="card"><h3 style="margin:0 0 8px">Pozostałe pomysły</h3>';
-    if(!rest.length){ html += '<div class="empty">'+(pub?'Brak opublikowanych pomysłów.':'Brak zapisanych pomysłów.')+'</div>'; }
+    html += '<div class="card"><h3 style="margin:0 0 8px">'+(pub?'Bez kategorii':'Pozostałe pomysły')+'</h3>';
+    if(pub){
+      html += '<div style="color:var(--muted); font-size:12.5px; margin-bottom:6px">Opublikowane posty bez kategorii — przypisz kategorię, żeby trafiły na właściwą listę.</div>';
+      html += bazaPublishedListHtml(b, rest, function(p){ return cats.indexOf(p.category)===-1; }, true);
+    } else if(!rest.length){ html += '<div class="empty">Brak zapisanych pomysłów.</div>'; }
     else{ rest.forEach(function(p){ html += ideaItemHtml(p, pub); }); }
     html += '</div>';
   }
   return html;
+}
+function bazaPublishedListHtml(brand, usedIdeas, catFilter, withCatSelect){
+  var posts = state.posts.filter(function(p){
+    return !p.deletedAt && p.brand===brand && (p.stage==="opublikowany" || p.stage==="zaplanowany") && catFilter(p);
+  });
+  var keys = {}, postDates = {};
+  posts.forEach(function(p){ keys[ideaTopicKey(p.title)] = true; if(p.date) postDates[p.date] = true; });
+  var rows = posts.map(function(p){ return {date:p.date||"", post:p}; });
+  usedIdeas.forEach(function(p){
+    if(keys[ideaTopicKey(p.title)]) return;
+    var m = ideaUsageMatch(p);
+    var d = (m && m.date) || p.publishedDate || "";
+    if(d && postDates[d]) return; // ta sama publikacja jest już na liście jako post
+    rows.push({date:d, idea:p});
+  });
+  if(!rows.length) return '<div class="empty">Nic jeszcze nie opublikowano w tej kategorii.</div>';
+  rows.sort(function(a,b){ return a.date<b.date?1:(a.date>b.date?-1:0); });
+  var cats = (state.ideaCategories && state.ideaCategories[brand]) || [];
+  return rows.map(function(r){
+    if(r.idea) return ideaItemHtml(r.idea, true);
+    var p = r.post;
+    var label = p.stage==="opublikowany" ? "✓ Opublikowano" : "📅 Zaplanowano";
+    var sel = withCatSelect ? ' <select class="plan-cat-missing" onclick="event.stopPropagation()" onchange="planSetCategory(\''+p.id+'\', this.value)"><option value="">⚠ wybierz kategorię</option>'+
+      cats.map(function(c){ return '<option value="'+escapeHtml(c)+'">'+escapeHtml(c)+'</option>'; }).join("")+'</select>' : '';
+    return '<div class="idea-item" style="display:flex; justify-content:space-between; align-items:center; gap:10px; cursor:pointer" onclick="openPostPreview(\''+p.id+'\')">'+
+      '<div><b>'+escapeHtml(p.title||"(bez tytułu)")+'</b><div style="color:var(--muted); font-size:11.5px; margin-top:3px">'+label+(p.date?' · '+fmtDate(p.date):'')+(inferPostFormat(p)?' · '+inferPostFormat(p):'')+'</div></div>'+
+      '<div style="white-space:nowrap">'+sel+'</div></div>';
+  }).join("");
 }
 function ideaItemHtml(p, published){
   var meta = [];
@@ -4906,15 +4967,16 @@ function ideaItemHtml(p, published){
     var auto = ideaUsageMatch(p);
     if(auto){
       var label = auto.stage==="opublikowany" ? "✓ Opublikowano" : "📅 Zaplanowano";
-      usedNote = '<div style="color:var(--muted); font-size:11.5px; margin-top:4px">'+label+(auto.date?(' · '+escapeHtml(auto.date)):'')+'</div>';
+      usedNote = '<div style="color:var(--muted); font-size:11.5px; margin-top:4px">'+label+(auto.date?(' · '+escapeHtml(fmtDate(auto.date))):'')+'</div>';
     } else if(p.manualUsed){
-      usedNote = '<div style="color:var(--muted); font-size:11.5px; margin-top:4px">✓ Oznaczono ręcznie jako wykorzystany</div>';
+      usedNote = '<div style="color:var(--muted); font-size:11.5px; margin-top:4px">✓ '+(p.publishedDate ? 'Opublikowano · '+escapeHtml(fmtDate(p.publishedDate)) : 'Oznaczono ręcznie jako wykorzystany')+'</div>';
     }
   }
   return '<div class="idea-item" style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px">'+
     '<div><b>'+escapeHtml(p.title)+'</b>'+
       (p.captionFb ? '<div style="color:var(--muted-light); font-size:12.5px; margin-top:3px; white-space:pre-wrap">FB: '+escapeHtml(p.captionFb)+'</div>' : '')+
       (p.captionIg ? '<div style="color:var(--muted-light); font-size:12.5px; margin-top:3px; white-space:pre-wrap">IG: '+escapeHtml(p.captionIg)+'</div>' : '')+
+      (p.notes ? '<div style="color:var(--muted); font-size:12px; margin-top:3px; white-space:pre-wrap">📝 '+escapeHtml(p.notes)+'</div>' : '')+
       (meta.length ? '<div style="color:var(--muted); font-size:11.5px; margin-top:4px">'+meta.join(' · ')+'</div>' : '')+
       usedNote+
     '</div>'+
@@ -4967,6 +5029,294 @@ function deleteIdeaCategory(name){
   state.posts.forEach(function(p){ if(p.brand===postyFilter && p.category===name) p.category = null; });
   save(); renderAll();
 }
+// ===== 2026-12-23 — PLANER PUBLIKACJI =====
+// Damian rezygnuje z arkuszy "Planer publikacji (mój)" i "(tool4arts)". Planer pokazuje tygodnie
+// do przodu z miejscami na publikacje (domyślnie 1 tygodniowo), zapas gotowych/zaplanowanych postów
+// i pozwala wybrać temat z Bazy jednym kliknięciem. Ustawienia trzyma state.planSettings[marka]
+// (synchronizowane w workspace_config razem z ideaCategories).
+var PLAN_WEEKDAYS_SHORT = ["pon","wt","śr","czw","pt","sob","nd"];
+var PLAN_WEEKDAYS_FULL = ["poniedziałek","wtorek","środa","czwartek","piątek","sobota","niedziela"];
+function planIsoAddDays(iso, n){
+  var d = new Date(iso+"T00:00:00"); d.setDate(d.getDate()+n); return isoLocal(d);
+}
+function planMondayOf(iso){
+  var d = new Date(iso+"T00:00:00"); var wd = (d.getDay()+6)%7; d.setDate(d.getDate()-wd); return isoLocal(d);
+}
+function planWeekdayIdx(iso){ var d = new Date(iso+"T00:00:00"); return (d.getDay()+6)%7; }
+function planDaysBetween(a, b){
+  return Math.round((new Date(b+"T00:00:00").getTime() - new Date(a+"T00:00:00").getTime())/86400000);
+}
+function planGuessWeekday(brand){
+  var pubs = state.posts.filter(function(p){ return !p.deletedAt && p.brand===brand && p.stage==="opublikowany" && p.date; })
+    .sort(function(a,b){ return a.date<b.date?1:-1; }).slice(0,12);
+  if(!pubs.length) return 1;
+  var cnt = [0,0,0,0,0,0,0];
+  pubs.forEach(function(p){ cnt[planWeekdayIdx(p.date)]++; });
+  var best = 1;
+  for(var i=0;i<7;i++){ if(cnt[i]>cnt[best]) best = i; }
+  return best;
+}
+function planSettingsFor(brand){
+  var s = (state.planSettings && state.planSettings[brand]) || {};
+  return {
+    perWeek: Math.max(1, parseInt(s.perWeek,10)||1),
+    minBufferDays: (s.minBufferDays!=null && !isNaN(parseInt(s.minBufferDays,10))) ? parseInt(s.minBufferDays,10) : 14,
+    weekday: (s.weekday!=null && !isNaN(parseInt(s.weekday,10))) ? parseInt(s.weekday,10) : planGuessWeekday(brand)
+  };
+}
+function setPlanSetting(brand, key, val){
+  var n = parseInt(val,10);
+  if(isNaN(n)) return;
+  if(key==="perWeek") n = Math.min(7, Math.max(1, n));
+  if(key==="minBufferDays") n = Math.min(120, Math.max(0, n));
+  if(key==="weekday") n = Math.min(6, Math.max(0, n));
+  if(!state.planSettings || typeof state.planSettings!=="object") state.planSettings = {};
+  if(!state.planSettings[brand]) state.planSettings[brand] = {};
+  state.planSettings[brand][key] = n;
+  save(); renderAll();
+}
+function planPostIsReady(p){
+  var hasMedia = (p.images && p.images.length) || p.video;
+  var hasText = (p.captionIg && p.captionIg.trim()) || (p.captionFb && p.captionFb.trim());
+  return !!(hasMedia && hasText);
+}
+function planPostStatus(p){
+  if(p.stage==="opublikowany") return {key:"opublikowany", label:"Opublikowane", cls:"tag-stage-opublikowany"};
+  if(p.stage==="zaplanowany") return {key:"zaplanowany", label:"Zaplanowane", cls:"tag-stage-zaplanowany"};
+  if(planPostIsReady(p)) return {key:"gotowe", label:"Gotowe do zaplanowania", cls:"tag-plan-gotowe"};
+  return {key:"produkcja", label:"W produkcji", cls:"tag-stage-szkic"};
+}
+function planPostsInWeek(brand, monday){
+  var sunday = planIsoAddDays(monday, 6);
+  return state.posts.filter(function(p){
+    return !p.deletedAt && p.brand===brand && p.stage!=="pomysl" && p.date && p.date>=monday && p.date<=sunday;
+  }).sort(function(a,b){ return (a.date+(a.time||"")) < (b.date+(b.time||"")) ? -1 : 1; });
+}
+// Zapas = do kiedy (licząc tygodnie od bieżącego, bez przerwy) każdy tydzień ma komplet publikacji,
+// które są już zaplanowane, opublikowane albo gotowe (mają media i opis).
+function planBuffer(brand){
+  var st = planSettingsFor(brand);
+  var today = todayStr();
+  var monday = planMondayOf(today);
+  var until = null;
+  for(var w=0; w<52; w++){
+    var m = planIsoAddDays(monday, w*7);
+    var ok = planPostsInWeek(brand, m).filter(function(p){
+      var k = planPostStatus(p).key;
+      return k==="opublikowany" || k==="zaplanowany" || k==="gotowe";
+    }).length;
+    if(ok < st.perWeek) break;
+    until = planIsoAddDays(m, 6);
+  }
+  var days = until ? Math.max(0, planDaysBetween(today, until)) : 0;
+  var level = days >= st.minBufferDays ? "ok" : (days >= 7 ? "warn" : "bad");
+  return {until:until, days:days, level:level, settings:st};
+}
+function planFreeIdeasCount(brand){
+  return state.posts.filter(function(p){ return !p.deletedAt && p.brand===brand && p.stage==="pomysl" && !ideaIsUsed(p); }).length;
+}
+function planSlotDate(monday, slotIdx, st){
+  var step = Math.max(1, Math.floor(7/st.perWeek));
+  var wd = (st.weekday + slotIdx*step) % 7;
+  var d = planIsoAddDays(monday, wd);
+  var today = todayStr();
+  if(d < today && planIsoAddDays(monday,6) >= today) d = today;
+  return d;
+}
+function planBufferBanner(brand, compact){
+  var b = planBuffer(brand);
+  var colors = {ok:["#20302a","#63b58a","✓"], warn:["#3a3020","#e0b060","!"], bad:["#3a2222","#e07a7a","!"]};
+  var c = colors[b.level];
+  var txt;
+  if(!b.until) txt = 'Nie masz gotowej ani zaplanowanej publikacji na ten tydzień.';
+  else txt = 'Gotowe i zaplanowane publikacje masz do <b>'+escapeHtml(PLAN_WEEKDAYS_SHORT[planWeekdayIdx(b.until)])+' '+fmtDate(b.until)+'</b> ('+b.days+' '+(b.days===1?'dzień':'dni')+' zapasu).';
+  var goal = 'Cel: min. '+b.settings.minBufferDays+' dni zapasu.';
+  if(compact){
+    return '<div style="display:flex; gap:10px; align-items:flex-start; padding:8px 10px; border-radius:10px; background:'+c[0]+'; margin-bottom:8px">'+
+      '<span style="color:'+c[1]+'; font-weight:700">'+c[2]+'</span>'+
+      '<div style="font-size:13px; line-height:1.4"><b>'+escapeHtml(brand)+'</b>: '+txt+' <span style="color:var(--muted)">'+goal+'</span></div></div>';
+  }
+  return '<div style="display:flex; gap:12px; align-items:center; padding:12px 14px; border-radius:12px; background:'+c[0]+'">'+
+    '<span style="color:'+c[1]+'; font-size:20px; font-weight:700">'+c[2]+'</span>'+
+    '<div style="font-size:14px; line-height:1.45">'+txt+'<br><span style="color:var(--muted); font-size:12.5px">'+goal+
+    (b.level!=="ok" ? ' Uzupełnij wolne miejsca poniżej i przygotuj posty z wyprzedzeniem.' : ' Tak trzymaj.')+'</span></div></div>';
+}
+var planWeeksAhead = 8;
+function planShowMoreWeeks(){ planWeeksAhead += 8; renderAll(); }
+function renderPostyPlaner(){
+  var brand = postyFilter;
+  var st = planSettingsFor(brand);
+  var today = todayStr();
+  var monday0 = planMondayOf(today);
+  var free = planFreeIdeasCount(brand);
+  var html = '<div class="card" style="margin-bottom:16px">';
+  html += '<div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px">'+
+    '<h3 style="margin:0">Planer publikacji — '+escapeHtml(brand)+'</h3>'+
+    '<div class="row" style="gap:12px; flex-wrap:wrap; align-items:center; font-size:12.5px; color:var(--muted-light)">'+
+      '<span class="plan-set">Publikacji w tygodniu <select onchange="setPlanSetting(\''+jsAttrStr(brand)+'\',\'perWeek\',this.value)">'+
+        [1,2,3,4,5,6,7].map(function(n){ return '<option'+(n===st.perWeek?' selected':'')+'>'+n+'</option>'; }).join("")+'</select></span>'+
+      '<span class="plan-set">Główny dzień <select onchange="setPlanSetting(\''+jsAttrStr(brand)+'\',\'weekday\',this.value)">'+
+        PLAN_WEEKDAYS_FULL.map(function(n,i){ return '<option value="'+i+'"'+(i===st.weekday?' selected':'')+'>'+n+'</option>'; }).join("")+'</select></span>'+
+      '<span class="plan-set">Minimalny zapas <select onchange="setPlanSetting(\''+jsAttrStr(brand)+'\',\'minBufferDays\',this.value)">'+
+        [7,14,21,28,42,56].map(function(n){ return '<option value="'+n+'"'+(n===st.minBufferDays?' selected':'')+'>'+n+' dni</option>'; }).join("")+
+        ([7,14,21,28,42,56].indexOf(st.minBufferDays)===-1 ? '<option selected value="'+st.minBufferDays+'">'+st.minBufferDays+' dni</option>' : '')+'</select></span>'+
+    '</div></div>';
+  html += planBufferBanner(brand, false);
+  html += '<div style="font-size:12.5px; color:var(--muted); margin-top:10px">W Bazie czeka <b style="color:var(--text)">'+free+'</b> '+(free===1?'wolny temat':'wolnych tematów')+'. '+
+    '<button class="linklike" onclick="setPostySub(\'kategorie\')">Otwórz Bazę →</button></div>';
+  html += '</div>';
+
+  for(var w=0; w<planWeeksAhead; w++){
+    var monday = planIsoAddDays(monday0, w*7);
+    var sunday = planIsoAddDays(monday, 6);
+    var posts = planPostsInWeek(brand, monday);
+    var isNow = w===0;
+    html += '<div class="card plan-week'+(isNow?' plan-week-now':'')+'" style="margin-bottom:12px">';
+    html += '<div class="row" style="justify-content:space-between; align-items:center; margin-bottom:8px">'+
+      '<div><b>'+fmtDate(monday)+' – '+fmtDate(sunday)+'</b>'+(isNow?' <span class="tag tag-plan-now">ten tydzień</span>':(w===1?' <span style="color:var(--muted); font-size:12px">następny tydzień</span>':''))+'</div>'+
+      '<span style="font-size:12.5px; color:'+(posts.length>=st.perWeek?'#63b58a':'var(--muted)')+'">'+posts.length+' / '+st.perWeek+'</span></div>';
+    posts.forEach(function(p){ html += planPostRow(p); });
+    for(var k=posts.length; k<st.perWeek; k++){
+      var sd = planSlotDate(monday, k, st);
+      html += '<div class="plan-slot">'+
+        '<span style="color:var(--muted)">Wolne miejsce · '+PLAN_WEEKDAYS_SHORT[planWeekdayIdx(sd)]+' '+fmtDate(sd)+'</span>'+
+        '<span style="white-space:nowrap">'+
+          '<button class="btn small" onclick="openPlanPicker(\''+jsAttrStr(brand)+'\',\''+sd+'\')">Wybierz temat z Bazy</button> '+
+          '<button class="btn secondary small" onclick="planNewTopic(\''+jsAttrStr(brand)+'\',\''+sd+'\')">+ Nowy temat</button>'+
+        '</span></div>';
+    }
+    html += '</div>';
+  }
+  html += '<div style="text-align:center; margin:6px 0 20px"><button class="btn secondary small" onclick="planShowMoreWeeks()">Pokaż kolejne tygodnie</button></div>';
+
+  var undated = state.posts.filter(function(p){ return !p.deletedAt && p.brand===brand && p.stage==="szkic" && !p.date; });
+  if(undated.length){
+    html += '<div class="card"><h3 style="margin:0 0 8px">Szkice bez daty ('+undated.length+')</h3>'+
+      '<div style="font-size:12.5px; color:var(--muted); margin-bottom:8px">Ustaw datę, a pojawią się w odpowiednim tygodniu.</div>';
+    undated.forEach(function(p){ html += planPostRow(p, true); });
+    html += '</div>';
+  }
+  return html;
+}
+function planPostRow(p, withDateInput){
+  var s = planPostStatus(p);
+  var cats = (state.ideaCategories && state.ideaCategories[p.brand]) || [];
+  var catHtml = p.category ? '<span class="tag" style="background:var(--admin-bg); color:var(--muted-light)">'+escapeHtml(p.category)+'</span>' :
+    '<select class="plan-cat-missing" title="Przypisz kategorię" onclick="event.stopPropagation()" onchange="planSetCategory(\''+p.id+'\', this.value)">'+
+      '<option value="">⚠ wybierz kategorię</option>'+cats.map(function(c){ return '<option value="'+escapeHtml(c)+'">'+escapeHtml(c)+'</option>'; }).join("")+'</select>';
+  var fmt = inferPostFormat(p);
+  return '<div class="plan-row" onclick="planOpenPost(\''+p.id+'\')">'+
+    '<span class="plan-row-date">'+(p.date ? PLAN_WEEKDAYS_SHORT[planWeekdayIdx(p.date)]+' '+fmtDate(p.date)+(p.time?' · '+escapeHtml(p.time):'') : '—')+'</span>'+
+    '<span class="plan-row-title">'+escapeHtml(p.title||"(bez tytułu)")+(fmt?' <span style="color:var(--muted); font-size:11.5px">· '+fmt+'</span>':'')+'</span>'+
+    '<span class="plan-row-tags">'+catHtml+' <span class="tag '+s.cls+'">'+s.label+'</span>'+
+    (withDateInput ? ' <input type="date" onclick="event.stopPropagation()" onchange="planSetDate(\''+p.id+'\', this.value)" style="width:140px">' : '')+
+    '</span></div>';
+}
+function planSetCategory(id, cat){
+  var p = state.posts.filter(function(x){ return x.id===id; })[0];
+  if(!p || !cat) return;
+  p.category = cat;
+  syncContentCalendarCategory(p);
+  save(); renderAll();
+}
+function syncContentCalendarCategory(p){
+  (state.contentCalendar||[]).forEach(function(c){ if(c.sourcePostId===p.id && !c.category) c.category = p.category||""; });
+}
+function planSetDate(id, date){
+  var p = state.posts.filter(function(x){ return x.id===id; })[0];
+  if(!p || !date) return;
+  p.date = date;
+  save(); renderAll();
+}
+function planOpenPost(id){
+  var p = state.posts.filter(function(x){ return x.id===id; })[0];
+  if(!p) return;
+  if(p.stage==="szkic"){ szkicActiveId = id; postySubtab = "szkic"; renderAll(); window.scrollTo(0,0); return; }
+  openPostPreview(id);
+}
+function planNewTopic(brand, date){
+  var title = prompt("Temat nowej publikacji ("+brand+", "+fmtDate(date)+"):");
+  if(!title || !title.trim()) return;
+  var p = {id:uid("post"), title:title.trim(), brand:brand, stage:"szkic", category:null, date:date, platform:"fbig",
+    captionFb:"", captionIg:"", images:[], isCarousel:false, fbImage:"", video:null};
+  state.posts.unshift(p);
+  save(); renderAll();
+}
+var planPickerCtx = null;
+function openPlanPicker(brand, date){
+  planPickerCtx = {brand:brand, date:date, cat:"Wszystkie", q:""};
+  renderPlanPicker();
+}
+function closePlanPicker(){
+  var m = document.getElementById("planPickerModal"); if(m) m.remove();
+  planPickerCtx = null;
+}
+function planPickerSetCat(c){ if(!planPickerCtx) return; planPickerCtx.cat = c; renderPlanPicker(); }
+function planPickerSearch(v){
+  if(!planPickerCtx) return;
+  planPickerCtx.q = v;
+  var list = document.getElementById("planPickerList");
+  if(list) list.innerHTML = planPickerListHtml();
+}
+function planPickerIdeas(){
+  var c = planPickerCtx;
+  return state.posts.filter(function(p){ return !p.deletedAt && p.brand===c.brand && p.stage==="pomysl" && !ideaIsUsed(p); });
+}
+function planPickerListHtml(){
+  var c = planPickerCtx;
+  var q = (c.q||"").trim().toLowerCase();
+  var items = planPickerIdeas().filter(function(p){
+    if(c.cat!=="Wszystkie" && (p.category||"Bez kategorii")!==c.cat) return false;
+    if(q && (p.title||"").toLowerCase().indexOf(q)===-1) return false;
+    return true;
+  });
+  if(!items.length) return '<div class="empty">Brak wolnych tematów'+(q?' dla „'+escapeHtml(c.q)+'”':'')+'.</div>';
+  return items.map(function(p){
+    return '<div class="plan-pick" onclick="planAssignIdea(\''+p.id+'\')">'+
+      '<div><b>'+escapeHtml(p.title)+'</b>'+
+      (p.notes ? '<div style="color:var(--muted); font-size:12px; margin-top:2px">'+escapeHtml(p.notes.slice(0,140))+(p.notes.length>140?'…':'')+'</div>' : '')+'</div>'+
+      '<span class="tag" style="background:var(--admin-bg); color:var(--muted-light); flex:0 0 auto">'+escapeHtml(p.category||"Bez kategorii")+'</span></div>';
+  }).join("");
+}
+function renderPlanPicker(){
+  var old = document.getElementById("planPickerModal"); if(old) old.remove();
+  var c = planPickerCtx; if(!c) return;
+  var ideas = planPickerIdeas();
+  var counts = {};
+  ideas.forEach(function(p){ var k = p.category||"Bez kategorii"; counts[k] = (counts[k]||0)+1; });
+  var cats = ((state.ideaCategories && state.ideaCategories[c.brand]) || []).filter(function(x){ return counts[x]; });
+  if(counts["Bez kategorii"]) cats.push("Bez kategorii");
+  var chips = '<span class="chip'+(c.cat==="Wszystkie"?" active":"")+'" onclick="planPickerSetCat(\'Wszystkie\')">Wszystkie ('+ideas.length+')</span>';
+  cats.forEach(function(x){ chips += '<span class="chip'+(c.cat===x?" active":"")+'" onclick="planPickerSetCat(\''+jsAttrStr(x)+'\')">'+escapeHtml(x)+' ('+counts[x]+')</span>'; });
+  var html = '<div class="modal-overlay" id="planPickerModal" data-close="closePlanPicker">'+
+    '<div class="modal-box card" style="max-width:720px; width:96vw">'+
+    '<h3 style="margin:0 0 4px">Wybierz temat — '+escapeHtml(c.brand)+'</h3>'+
+    '<div style="color:var(--muted); font-size:12.5px; margin-bottom:10px">Publikacja: '+PLAN_WEEKDAYS_FULL[planWeekdayIdx(c.date)]+' '+fmtDate(c.date)+'. Temat trafi do Szkiców z tą datą.</div>'+
+    '<input type="text" id="planPickerQ" placeholder="Szukaj tematu…" value="'+escapeHtml(c.q||"")+'" oninput="planPickerSearch(this.value)" style="width:100%; margin-bottom:8px">'+
+    '<div class="chiprow">'+chips+'</div>'+
+    '<div id="planPickerList" style="max-height:55vh; overflow-y:auto">'+planPickerListHtml()+'</div>'+
+    '<div class="row" style="justify-content:flex-end; margin-top:12px"><button class="btn secondary small" onclick="closePlanPicker()">Zamknij</button></div>'+
+    '</div></div>';
+  document.body.insertAdjacentHTML("beforeend", html);
+}
+function planAssignIdea(id){
+  var c = planPickerCtx; if(!c) return;
+  var p = state.posts.filter(function(x){ return x.id===id; })[0];
+  if(!p) return;
+  p.stage = "szkic";
+  p.date = c.date;
+  if(!p.platform) p.platform = "fbig";
+  closePlanPicker();
+  save(); renderAll();
+}
+function renderDashPlanCard(){
+  var html = '<div class="card"><h3>📅 Zapas publikacji</h3>';
+  (state.brands||[]).forEach(function(b){ html += planBufferBanner(b, true); });
+  html += '<button class="btn small" onclick="postySubtab=\'planer\'; switchTab(\'posty\')">Otwórz Planer →</button></div>';
+  return html;
+}
+// ===== koniec PLANERA =====
+
 function setPostySub(v){ postySubtab = v; renderAll(); }
 function setPostyFilter(b){ postyFilter = b; renderAll(); }
 function setPostyPlatformFilter(p){ postyPlatformFilter = p; renderAll(); }
@@ -4993,7 +5343,7 @@ function openIdeaModal(opts){
   closeIdeaModal();
   if(opts.id){
     var existing = state.posts.filter(function(x){return x.id===opts.id;})[0];
-    if(existing){ opts = {id:existing.id, title:existing.title, captionFb:existing.captionFb||"", captionIg:existing.captionIg||"", cta:existing.cta||"", brand:existing.brand, platform:existing.platform||"", category:existing.category||""}; }
+    if(existing){ opts = {id:existing.id, title:existing.title, captionFb:existing.captionFb||"", captionIg:existing.captionIg||"", cta:existing.cta||"", brand:existing.brand, platform:existing.platform||"", category:existing.category||"", notes:existing.notes||""}; }
   }
   var isEdit = !!opts.id;
   var brandOptions = state.brands.map(function(b){
@@ -5010,6 +5360,7 @@ function openIdeaModal(opts){
     '<div class="field"><label>Opis na Facebooku</label><textarea id="imOpisFb" rows="3" placeholder="Rozwinięcie pomysłu na FB...">'+escapeHtml(opts.captionFb||"")+'</textarea></div>'+
     '<div class="field"><label>Opis na Instagramie</label><textarea id="imOpisIg" rows="3" placeholder="Rozwinięcie pomysłu na IG...">'+escapeHtml(opts.captionIg||"")+'</textarea></div>'+
     '<div class="field"><label>CTA</label><input type="text" id="imCta" value="'+escapeHtml(opts.cta||"")+'" placeholder="np. Napisz DM „STUDIO”"></div>'+
+    '<div class="field"><label>Notatka (opcjonalnie)</label><textarea id="imNotes" rows="2" placeholder="Twoje uwagi do tematu...">'+escapeHtml(opts.notes||"")+'</textarea></div>'+
     '<div class="field"><label>Marka</label><select id="imBrand" onchange="updateIdeaCategoryOptions()">'+brandOptions+'</select></div>'+
     '<div class="field"><label>Platforma</label><select id="imPlatform">'+platformOptions+'</select></div>'+
     '<div class="field"><label>Kategoria</label><select id="imCategory">'+ideaCategoryOptionsHtml(opts.brand||postyFilter, opts.category||"")+'</select></div>'+
@@ -5081,6 +5432,8 @@ function saveIdeaModal(){
   var brand = document.getElementById("imBrand").value;
   var platform = document.getElementById("imPlatform").value || null;
   var category = document.getElementById("imCategory").value || null;
+  var notesEl = document.getElementById("imNotes");
+  var notes = notesEl ? notesEl.value.trim() : "";
   var ctx = window.__ideaModalCtx || {};
   var dup = findSimilarIdea(title, brand, ctx.id);
   if(dup){
@@ -5092,9 +5445,9 @@ function saveIdeaModal(){
   if(ctx.id){
     var p = state.posts.filter(function(x){return x.id===ctx.id;})[0];
     if(p && trwaWysylanie(p.id)) return;
-    if(p) zmienZaplanowany(p, function(){ p.title=title; p.captionFb=captionFb; p.captionIg=captionIg; p.cta=cta; p.brand=brand; p.platform=platform; p.category=category; });
+    if(p) zmienZaplanowany(p, function(){ p.title=title; p.captionFb=captionFb; p.captionIg=captionIg; p.cta=cta; p.brand=brand; p.platform=platform; p.category=category; p.notes=notes; });
   } else {
-    state.posts.unshift({id:uid("post"), title:title, captionFb:captionFb, captionIg:captionIg, cta:cta, brand:brand, platform:platform, category:category, stage:"pomysl", date:null});
+    state.posts.unshift({id:uid("post"), title:title, captionFb:captionFb, captionIg:captionIg, cta:cta, brand:brand, platform:platform, category:category, notes:notes, stage:"pomysl", date:null});
   }
   closeIdeaModal();
   save(); renderAll();
@@ -5119,7 +5472,7 @@ function openPostModal(opts){
   closePostModal();
   if(opts.id){
     var existing = state.posts.filter(function(x){return x.id===opts.id;})[0];
-    if(existing){ opts = {id:existing.id, title:existing.title, brand:existing.brand, platform:existing.platform||"", stage:existing.stage, date:existing.date||"", time:existing.time||"",
+    if(existing){ opts = {id:existing.id, title:existing.title, brand:existing.brand, platform:existing.platform||"", stage:existing.stage, category:existing.category||"", date:existing.date||"", time:existing.time||"",
       captionFb:existing.captionFb||"", captionIg:existing.captionIg||"", firstCommentFb:existing.firstCommentFb||"", images:(existing.images||[]).join("\n"), isCarousel:!!existing.isCarousel, fbImage:existing.fbImage||"", video:existing.video||"", cover:existing.cover||""}; }
   }
   var isEdit = !!opts.id;
@@ -5137,9 +5490,10 @@ function openPostModal(opts){
     '<div class="modal-box card">'+
     '<h3>'+(isEdit?"Edytuj post":"Nowy post")+'</h3>'+
     '<div class="field"><label>Tytuł</label><input type="text" id="pmTitle" value="'+escapeHtml(opts.title||"")+'"></div>'+
-    '<div class="field"><label>Marka</label><select id="pmBrand">'+brandOptions+'</select></div>'+
+    '<div class="field"><label>Marka</label><select id="pmBrand" onchange="var c=document.getElementById(\'pmCategory\'); if(c) c.innerHTML=ideaCategoryOptionsHtml(this.value, c.value);">'+brandOptions+'</select></div>'+
     '<div class="field"><label>Platforma</label><select id="pmPlatform" onchange="updatePostModalVisibility()">'+platformOptions+'</select></div>'+
     '<div class="field"><label>Etap</label><select id="pmStage">'+stageOptions+'</select></div>'+
+    '<div class="field"><label>Kategoria (temat trafi do niej w Bazie po publikacji)</label><select id="pmCategory">'+ideaCategoryOptionsHtml(opts.brand||postyFilter, opts.category||"")+'</select></div>'+
     '<div class="row" style="gap:14px">'+
       '<div class="field" style="flex:1"><label>Data (opcjonalnie)</label><input type="date" id="pmDate" value="'+(opts.date||"")+'"></div>'+
       '<div class="field" id="pmTimeWrap" style="flex:1"><label>Godzina publikacji</label><input type="time" id="pmTime" value="'+escapeHtml(opts.time||"")+'"></div>'+
@@ -5147,7 +5501,7 @@ function openPostModal(opts){
     '<div class="field"><label>Opis na Facebooku</label><textarea id="pmCaptionFb" rows="3" placeholder="Treść publikowana pod postem na Facebooku...">'+escapeHtml(opts.captionFb||"")+'</textarea></div>'+
     '<div class="field" id="pmFirstCommentWrap"><label>Pierwszy komentarz na Facebooku (opcjonalnie — publikuje się razem z postem)</label><textarea id="pmFirstCommentFb" rows="2" placeholder="Np. link, hashtagi...">'+escapeHtml(opts.firstCommentFb||"")+'</textarea></div>'+
     '<div class="field"><label>Opis na Instagramie</label><textarea id="pmCaptionIg" rows="3" placeholder="Treść publikowana pod postem na Instagramie...">'+escapeHtml(opts.captionIg||"")+'</textarea></div>'+
-    '<div class="field"><label>Zdjęcia (linki, jeden na linię — pierwszy = główny)</label><textarea id="pmImages" rows="2" placeholder="https://..." oninput="renderImagesPreview(\'pmImages\',\'pmImagesPreview\'); pmAutoCheckCarousel()">'+escapeHtml(opts.images||"")+'</textarea>'+
+    '<div class="field"><label>Zdjęcia lub filmy (linki, jeden na linię — pierwszy = główny; w karuzeli IG slajd może być filmem .mp4)</label><textarea id="pmImages" rows="2" placeholder="https://..." oninput="renderImagesPreview(\'pmImages\',\'pmImagesPreview\'); pmAutoCheckCarousel()">'+escapeHtml(opts.images||"")+'</textarea>'+
       '<span style="font-size:11px; color:var(--muted)">Zwykły link "Udostępnij" z Google Drive (drive.google.com/file/d/...) zadziała automatycznie — plik musi mieć ustawione "Każdy, kto ma link". Z Google Zdjęć/Canva wklej bezpośredni link do pliku (kończący się np. na .jpg/.png). Kolejność linków w tym polu = kolejność w karuzeli — użyj strzałek poniżej, żeby ją poprawić.</span>'+
       '<div id="pmImagesPreview"></div></div>'+
     '<div class="field"><label>Wideo (link, opcjonalnie — dla rolki/filmu)</label><input type="text" id="pmVideo" value="'+escapeHtml(opts.video||"")+'" placeholder="https://..." oninput="updatePostModalVisibility()"></div>'+
@@ -5158,7 +5512,7 @@ function openPostModal(opts){
       '<span style="font-size:11px; color:var(--muted)">Pionowy obrazek 1080×1920 (JPG lub PNG). Na Instagramie będzie okładką rolki, na Facebooku miniaturą wideo. Jeśli puste, Instagram weźmie pierwszą klatkę.</span>'+
       '<div id="pmCoverPreview"></div></div>'+
     '<div class="field" id="pmCarouselWrap"><label style="display:flex; align-items:center; gap:8px; cursor:pointer">'+
-      '<input type="checkbox" id="pmCarousel" onchange="updatePostModalVisibility()"'+(opts.isCarousel?" checked":"")+'> Karuzela na Instagramie (na Facebooku wrzucę tylko główne zdjęcie + cały tekst)'+
+      '<input type="checkbox" id="pmCarousel" onchange="updatePostModalVisibility()"'+(opts.isCarousel?" checked":"")+'> Karuzela na Instagramie, slajdy mogą być zdjęciami lub filmami (na Facebooku wrzucę tylko główne zdjęcie + cały tekst)'+
     '</label></div>'+
     '<div class="field" id="pmFbImageWrap"><label>Zdjęcie główne na Facebooku (jeśli inne niż pierwsze)</label><input type="text" id="pmFbImage" value="'+escapeHtml(opts.fbImage||"")+'" placeholder="https://..."></div>'+
     '<div class="row" style="justify-content:flex-end; gap:8px; margin-top:14px">'+
@@ -5282,6 +5636,8 @@ function savePostModal(){
   var fbImage = isCarousel ? normalizeImageUrl(document.getElementById("pmFbImage").value) : "";
   var video = normalizeVideoUrl(document.getElementById("pmVideo").value.trim()) || null;
   var cover = (platform==="fbig" && video) ? (normalizeImageUrl(document.getElementById("pmCover").value.trim()) || "") : "";
+  var pmCatEl = document.getElementById("pmCategory");
+  var category = pmCatEl ? (pmCatEl.value || null) : undefined;
   var ctx = window.__postModalCtx || {};
   if(ctx.id && trwaWysylanie(ctx.id)) return;
   var prevStage = null;
@@ -5293,6 +5649,7 @@ function savePostModal(){
       // 2026-12-23 — pole nieruszone w oknie zostawia aktualną wartość; wcześniej „Zapisz” cofało zmiany z telefonu i status po publikacji
       var teraz = polaOknaPosta(), bez = function(id){ return !!ctx.start && ctx.start[id]===teraz[id]; };
       if(bez("pmTitle")) title = p.title;
+      if(category!==undefined && bez("pmCategory")) category = p.category||null;
       if(bez("pmBrand")) brand = p.brand;
       if(bez("pmStage")) stage = p.stage;
       if(bez("pmDate")) date = p.date||null;
@@ -5319,6 +5676,7 @@ function savePostModal(){
         (p.fbImage||"")!==fbImage || (p.video||null)!==video || (p.cover||"")!==cover || p.platform!==platform
       );
       p.title=title; p.brand=brand; p.platform=platform; p.stage=stage; p.date=date; p.time=time; p.captionFb=captionFb; p.firstCommentFb=firstCommentFb; p.captionIg=captionIg; p.images=images; p.isCarousel=isCarousel; p.fbImage=fbImage; p.video=video; p.cover=cover;
+      if(category!==undefined) p.category = category;
       if(igScheduleStale){
         // Zmiana danych posta unieważnia wcześniejszą zgodę na automatyczną publikację —
         // zaplanowane zadanie Cloud Tasks dotyczyłoby już nieaktualnej treści/daty.
@@ -5333,7 +5691,7 @@ function savePostModal(){
       }
     }
   } else {
-    p = {id:uid("post"), title:title, brand:brand, stage:stage, category:null, date:date, time:time, platform:platform,
+    p = {id:uid("post"), title:title, brand:brand, stage:stage, category:category||null, date:date, time:time, platform:platform,
       captionFb:captionFb, firstCommentFb:firstCommentFb, captionIg:captionIg, images:images, isCarousel:isCarousel, fbImage:fbImage, video:video, cover:cover};
     state.posts.unshift(p);
   }
@@ -5432,7 +5790,7 @@ function renderPostySzkic(){
     html += '<div class="field"><label>Opis na Facebooku</label><textarea id="szkCaptionFb" rows="4">'+escapeHtml(active.captionFb||"")+'</textarea></div>';
     html += '<div class="field"><label>Opis na Instagramie</label><textarea id="szkCaptionIg" rows="4">'+escapeHtml(active.captionIg||"")+'</textarea></div>';
     html += '<div class="field"><label>CTA</label><input type="text" id="szkCta" value="'+escapeHtml(active.cta||"")+'"></div>';
-    html += '<div class="field"><label>Zdjęcia (linki, jeden na linię — kolejność = kolejność w karuzeli)</label><textarea id="szkImages" rows="2" oninput="renderImagesPreview(\'szkImages\',\'szkImagesPreview\')">'+escapeHtml((active.images||[]).join("\n"))+'</textarea><div id="szkImagesPreview"></div></div>';
+    html += '<div class="field"><label>Zdjęcia lub filmy (linki, jeden na linię — kolejność = kolejność w karuzeli)</label><textarea id="szkImages" rows="2" oninput="renderImagesPreview(\'szkImages\',\'szkImagesPreview\')">'+escapeHtml((active.images||[]).join("\n"))+'</textarea><div id="szkImagesPreview"></div></div>';
     html += '<div class="field"><label>Wideo (link, opcjonalnie — dla rolki/filmu)</label><input type="text" id="szkVideo" value="'+escapeHtml(active.video||"")+'"></div>';
     html += '<div class="row" style="justify-content:flex-end; gap:8px; margin-top:10px">'+
       '<button class="btn danger small" onclick="deleteIdea(\''+active.id+'\')">Usuń</button>'+
@@ -22356,7 +22714,7 @@ function maybeMigrateCeoFromRemote(old){ ceoSync.maybeMigrateFromRemote(old); }
 function scheduleCeoFirestorePush(){ ceoSync.schedule(); }
 function flushCeoFirestorePush(){ ceoSync.flush(); }
 
-var CONFIG_BUNDLE_KEYS = ["calendars","brands","crmMeta","crmCategories","ideaCategories","clientsGoals","financeCorrected","socialStats","igAccounts","fbAccounts","geoCache","driveMonthFolders"];
+var CONFIG_BUNDLE_KEYS = ["calendars","brands","crmMeta","crmCategories","ideaCategories","planSettings","clientsGoals","financeCorrected","socialStats","igAccounts","fbAccounts","geoCache","driveMonthFolders"];
 var configSync = makeFieldMapFirestoreSync("workspace_config",
   function(){
     var obj = {};
@@ -22771,7 +23129,7 @@ function startSync(){
       // (cele miesięczne, ID kont, historię obserwujących), więc "brak klucza w keepConfig"
       // podmieniłoby aktualne dane na stare zaszyte w kodzie — dokładnie błąd z Klientów wyżej.
       ["calendars","brands","crmCategories","igAccounts","fbAccounts"].forEach(function(k){ window.state[k] = keepConfig[k]||[]; });
-      ["crmMeta","ideaCategories","clientsGoals","socialStats","geoCache","driveMonthFolders"].forEach(function(k){ window.state[k] = keepConfig[k]||{}; });
+      ["crmMeta","ideaCategories","planSettings","clientsGoals","socialStats","geoCache","driveMonthFolders"].forEach(function(k){ window.state[k] = keepConfig[k]||{}; });
       window.state.financeCorrected = (keepConfig.financeCorrected!==undefined) ? keepConfig.financeCorrected : true;
       window.state.habitReports = keepHabitReports||{};
       window.state.habitCalcValues = keepHabitCalcValues||{};
@@ -23042,7 +23400,7 @@ function startSync(){
         window.state.clientMapPins = keepClientMapPins||[];
         window.state.ceo = keepCeo||{};
         ["calendars","brands","crmCategories","igAccounts","fbAccounts"].forEach(function(k){ window.state[k] = keepConfig[k]||[]; });
-        ["crmMeta","ideaCategories","clientsGoals","socialStats","geoCache","driveMonthFolders"].forEach(function(k){ window.state[k] = keepConfig[k]||{}; });
+        ["crmMeta","ideaCategories","planSettings","clientsGoals","socialStats","geoCache","driveMonthFolders"].forEach(function(k){ window.state[k] = keepConfig[k]||{}; });
         window.state.financeCorrected = (keepConfig.financeCorrected!==undefined) ? keepConfig.financeCorrected : true;
       window.state.habitReports = keepHabitReports||{};
       window.state.habitCalcValues = keepHabitCalcValues||{};
