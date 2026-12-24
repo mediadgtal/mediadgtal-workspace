@@ -4068,9 +4068,9 @@ function renderPosty(el){
       html += '<span class="chip'+(postyDateFilter===d[0]?" active":"")+'" onclick="setPostyDateFilter(\''+d[0]+'\')">'+d[1]+'</span>';
     });
     html += '<span style="color:var(--muted); font-size:12.5px; margin-left:6px">Zakres:</span>'+
-      '<input type="date" value="'+(postyDateFrom||"")+'" onchange="setPostyDateRange(\'od\',this.value)" style="width:140px">'+
+      '<input type="date" value="'+(postyDateFrom||"")+'" onchange="dataZPola(this, setPostyDateRange, \'od\')" onblur="dataZPola(this, setPostyDateRange, \'od\', true)" style="width:140px">'+
       '<span style="color:var(--muted)">—</span>'+
-      '<input type="date" value="'+(postyDateTo||"")+'" onchange="setPostyDateRange(\'do\',this.value)" style="width:140px">';
+      '<input type="date" value="'+(postyDateTo||"")+'" onchange="dataZPola(this, setPostyDateRange, \'do\')" onblur="dataZPola(this, setPostyDateRange, \'do\', true)" style="width:140px">';
     html += '</div>';
   }
 
@@ -4345,6 +4345,7 @@ var __previewImgIdx = 0;
 // (zwraca stronę HTML / blokuje streaming), więc podgląd był pusty. Dla linków z Drive osadzamy
 // oficjalny odtwarzacz Drive (/file/d/<id>/preview) w iframe; inne linki dalej idą do <video>.
 // ID wyciąga istniejący driveFileIdFromUrl (niżej, przy normalizeImageUrl).
+function czyPlikWideo(url){ return /\.(mp4|mov|m4v|webm)([?#]|$)/i.test(url||""); }
 function previewVideoHtml(url, cls, onerr){
   var driveId = driveFileIdFromUrl(url);
   if(driveId) return '<iframe class="'+cls+'" src="https://drive.google.com/file/d/'+encodeURIComponent(driveId)+'/preview" allow="autoplay" allowfullscreen style="border:0"></iframe>';
@@ -4412,7 +4413,7 @@ function renderFbigPreviewBody(p){
         : mainImg ?
         '<div class="ig-preview-imgwrap">'+
           (showImages.length>1 ? '<button class="ig-preview-nav prev" onclick="shiftPreviewImg(-1)">‹</button>' : '')+
-          '<img src="'+escapeHtml(mainImg)+'" alt="" class="ig-preview-img" onerror="this.parentElement.classList.add(\'ig-preview-broken\')">'+
+          (czyPlikWideo(mainImg) ? previewVideoHtml(mainImg, 'ig-preview-img') : '<img src="'+escapeHtml(mainImg)+'" alt="" class="ig-preview-img" onerror="this.parentElement.classList.add(\'ig-preview-broken\')">')+
           (showImages.length>1 ? '<button class="ig-preview-nav next" onclick="shiftPreviewImg(1)">›</button>' : '')+
           (showImages.length>1 ? '<div class="ig-preview-count">'+(__previewImgIdx+1)+'/'+showImages.length+' — karuzela</div>' : '')+
           '<div class="ig-preview-brokenmsg">Nie udało się załadować zdjęcia spod podanego linku. Sprawdź, czy to bezpośredni link do pliku (kończy się np. na .jpg/.png) — linki do udostępniania z Google Drive/Zdjęć/Canva zwykle nie działają wprost.</div>'+
@@ -4442,7 +4443,7 @@ function renderGenericPreviewBody(p){
         : mainImg ?
         '<div class="ig-preview-imgwrap">'+
           (images.length>1 ? '<button class="ig-preview-nav prev" onclick="shiftPreviewImg(-1)">‹</button>' : '')+
-          '<img src="'+escapeHtml(mainImg)+'" alt="" class="ig-preview-img" onerror="this.parentElement.classList.add(\'ig-preview-broken\')">'+
+          (czyPlikWideo(mainImg) ? previewVideoHtml(mainImg, 'ig-preview-img') : '<img src="'+escapeHtml(mainImg)+'" alt="" class="ig-preview-img" onerror="this.parentElement.classList.add(\'ig-preview-broken\')">')+
           (images.length>1 ? '<button class="ig-preview-nav next" onclick="shiftPreviewImg(1)">›</button>' : '')+
           (images.length>1 ? '<div class="ig-preview-count">'+(__previewImgIdx+1)+'/'+images.length+'</div>' : '')+
           '<div class="ig-preview-brokenmsg">Nie udało się załadować zdjęcia spod podanego linku.</div>'+
@@ -4883,15 +4884,20 @@ function renderPostyBaza(){
       '<button class="btn secondary small" onclick="addIdeaCategory()">+ Kategoria</button>'+
       '<button class="btn small" onclick="openIdeaModal({brand:\''+jsAttrStr(b)+'\'})">+ Dodaj pomysł</button>'+
     '</div></div>';
-  var freeByCat = {}, freeAll = 0, pubAll = 0;
+  var freeByCat = {}, freeAll = 0, uzyte = [];
   state.posts.forEach(function(p){
     if(p.deletedAt || p.brand!==b) return;
     if(p.stage==="pomysl"){
-      if(ideaIsUsed(p)){ pubAll++; return; }
+      if(ideaIsUsed(p)){ uzyte.push(p); return; }
       var k = cats.indexOf(p.category)!==-1 ? p.category : "Pozostałe";
       freeByCat[k] = (freeByCat[k]||0)+1; freeAll++;
-    } else if(p.stage==="opublikowany" || p.stage==="zaplanowany"){ pubAll++; }
+    }
   });
+  // ta sama zasada co na liście: temat i jego post to jedna publikacja
+  var pubAll = cats.concat([null]).reduce(function(n, cat){
+    var w = function(p){ return cat===null ? cats.indexOf(p.category)===-1 : p.category===cat; };
+    return n + bazaPublishedRows(b, uzyte.filter(w), w).length;
+  }, 0);
   html += '<div class="chiprow">';
   chips.forEach(function(c){
     var n = c==="Wszystkie" ? freeAll : (c==="Opublikowane" ? pubAll : (freeByCat[c]||0));
@@ -4930,7 +4936,7 @@ function renderPostyBaza(){
   }
   return html;
 }
-function bazaPublishedListHtml(brand, usedIdeas, catFilter, withCatSelect){
+function bazaPublishedRows(brand, usedIdeas, catFilter){
   var posts = state.posts.filter(function(p){
     return !p.deletedAt && p.brand===brand && (p.stage==="opublikowany" || p.stage==="zaplanowany") && catFilter(p);
   });
@@ -4944,6 +4950,10 @@ function bazaPublishedListHtml(brand, usedIdeas, catFilter, withCatSelect){
     if(d && postDates[d]) return; // ta sama publikacja jest już na liście jako post
     rows.push({date:d, idea:p});
   });
+  return rows;
+}
+function bazaPublishedListHtml(brand, usedIdeas, catFilter, withCatSelect){
+  var rows = bazaPublishedRows(brand, usedIdeas, catFilter);
   if(!rows.length) return '<div class="empty">Nic jeszcze nie opublikowano w tej kategorii.</div>';
   rows.sort(function(a,b){ return a.date<b.date?1:(a.date>b.date?-1:0); });
   var cats = (state.ideaCategories && state.ideaCategories[brand]) || [];
@@ -5209,7 +5219,7 @@ function planPostRow(p, withDateInput){
     '<span class="plan-row-date">'+(p.date ? PLAN_WEEKDAYS_SHORT[planWeekdayIdx(p.date)]+' '+fmtDate(p.date)+(p.time?' · '+escapeHtml(p.time):'') : '—')+'</span>'+
     '<span class="plan-row-title">'+escapeHtml(p.title||"(bez tytułu)")+(fmt?' <span style="color:var(--muted); font-size:11.5px">· '+fmt+'</span>':'')+'</span>'+
     '<span class="plan-row-tags">'+catHtml+' <span class="tag '+s.cls+'">'+s.label+'</span>'+
-    (withDateInput ? ' <input type="date" onclick="event.stopPropagation()" onchange="planSetDate(\''+p.id+'\', this.value)" style="width:140px">' : '')+
+    (withDateInput ? ' <input type="date" onclick="event.stopPropagation()" onchange="dataZPola(this, planSetDate, \''+p.id+'\')" onblur="dataZPola(this, planSetDate, \''+p.id+'\', true)" style="width:140px">' : '')+
     '</span></div>';
 }
 function planSetCategory(id, cat){
@@ -5224,8 +5234,8 @@ function syncContentCalendarCategory(p){
 }
 function planSetDate(id, date){
   var p = state.posts.filter(function(x){ return x.id===id; })[0];
-  if(!p || !date) return;
-  p.date = date;
+  if(!p || !date || trwaWysylanie(id)) return;
+  zmienZaplanowany(p, function(){ p.date = date; });
   save(); renderAll();
 }
 function planOpenPost(id){
@@ -5303,6 +5313,8 @@ function planAssignIdea(id){
   var c = planPickerCtx; if(!c) return;
   var p = state.posts.filter(function(x){ return x.id===id; })[0];
   if(!p) return;
+  // 2026-12-24 — okno mogło być otwarte od dawna: tematu usuniętego albo użytego już na innym urządzeniu nie cofamy do szkicu
+  if(p.deletedAt || p.stage!=="pomysl" || ideaIsUsed(p)){ alert("Ten temat jest już wykorzystany albo usunięty (zmiana z innego urządzenia). Wybierz inny."); renderPlanPicker(); renderAll(); return; }
   p.stage = "szkic";
   p.date = c.date;
   if(!p.platform) p.platform = "fbig";
@@ -5370,6 +5382,7 @@ function openIdeaModal(opts){
     '<button class="btn small" onclick="saveIdeaModal()">Zapisz</button>'+
     '</div></div></div>';
   document.body.insertAdjacentHTML("beforeend", html);
+  opts.start = wartosciOkna("ideaModal");
   window.__ideaModalCtx = opts;
 }
 function closeIdeaModal(){
@@ -5445,7 +5458,10 @@ function saveIdeaModal(){
   if(ctx.id){
     var p = state.posts.filter(function(x){return x.id===ctx.id;})[0];
     if(p && trwaWysylanie(p.id)) return;
-    if(p) zmienZaplanowany(p, function(){ p.title=title; p.captionFb=captionFb; p.captionIg=captionIg; p.cta=cta; p.brand=brand; p.platform=platform; p.category=category; p.notes=notes; });
+    var przed = p ? JSON.parse(JSON.stringify(p)) : null;
+    if(p) zmienZaplanowany(p, function(){ p.title=title; p.captionFb=captionFb; p.captionIg=captionIg; p.cta=cta; p.brand=brand; p.platform=platform; p.category=category; p.notes=notes;
+      // pole nieruszone w oknie zostawia aktualną wartość, np. zmienioną w tym czasie na telefonie
+      przywrocNieruszone(p, przed, ctx.start, wartosciOkna("ideaModal"), {title:"imHook", captionFb:"imOpisFb", captionIg:"imOpisIg", cta:"imCta", brand:"imBrand", platform:"imPlatform", category:"imCategory", notes:"imNotes"}); });
   } else {
     state.posts.unshift({id:uid("post"), title:title, captionFb:captionFb, captionIg:captionIg, cta:cta, brand:brand, platform:platform, category:category, notes:notes, stage:"pomysl", date:null});
   }
@@ -5587,7 +5603,8 @@ function renderImagesPreview(textareaId, previewId){
   wrap.innerHTML = '<div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px">'+lines.map(function(url, i){
     return '<div style="width:72px; text-align:center">'+
       '<div style="position:relative; width:72px; height:90px; border-radius:6px; overflow:hidden; background:var(--sidebar-bg)">'+
-      '<img src="'+escapeHtml(normalizeImageUrl(url))+'" style="width:100%; height:100%; object-fit:cover" onerror="this.style.opacity=\'.15\'">'+
+      (czyPlikWideo(url) ? '<video src="'+escapeHtml(url)+'" muted preload="metadata" style="width:100%; height:100%; object-fit:cover"></video>' :
+      '<img src="'+escapeHtml(normalizeImageUrl(url))+'" style="width:100%; height:100%; object-fit:cover" onerror="this.style.opacity=\'.15\'">')+
       '<span style="position:absolute; top:2px; left:2px; background:rgba(0,0,0,.6); color:#fff; font-size:10px; padding:1px 5px; border-radius:999px">'+(i+1)+'</span>'+
       '</div>'+
       '<div style="margin-top:3px; font-size:14px">'+
@@ -11184,12 +11201,13 @@ function schedulePostyBackupPush(){
   postyBackupSyncTimer = setTimeout(flushPostyBackupPush, 1500);
 }
 function postyBackupRows(){
-  var rows = [["id","tytul","brand","platforma","etap","kategoria","data","godzina","captionFb","captionIg","firstCommentFb","isCarousel","obrazy_json","video_json","statusFb_json","statusIg_json","usunieto"]];
+  var rows = [["id","tytul","brand","platforma","etap","kategoria","data","godzina","captionFb","captionIg","firstCommentFb","isCarousel","obrazy_json","video_json","statusFb_json","statusIg_json","usunieto","notatka","cta","obrazFb","okladka","uzytyRecznie"]];
   state.posts.slice().sort(function(a,b){ return (a.date||"")<(b.date||"")?-1:1; }).forEach(function(p){
     rows.push([p.id, p.title||"", p.brand||"", p.platform||"", p.stage||"", p.category||"", p.date||"", p.time||"",
       p.captionFb||"", p.captionIg||"", p.firstCommentFb||"", !!p.isCarousel,
       JSON.stringify(p.images||p.fbImage||null), JSON.stringify(p.video||null),
-      JSON.stringify(p.fbPublishStatus||null), JSON.stringify(p.igPublishStatus||null), p.deletedAt||""]);
+      JSON.stringify(p.fbPublishStatus||null), JSON.stringify(p.igPublishStatus||null), p.deletedAt||"",
+      p.notes||"", p.cta||"", p.fbImage||"", p.cover||"", p.manualUsed ? (p.publishedDate||"tak") : ""]);
   });
   return rows;
 }
@@ -11205,7 +11223,7 @@ function flushPostyBackupPush(){
   fetch("https://sheets.googleapis.com/v4/spreadsheets/"+state.postyBackupSheetId+"/values:batchUpdate", {
       method:"POST",
       headers:{Authorization:"Bearer "+window.__gcalToken, "Content-Type":"application/json"},
-      body: JSON.stringify({valueInputOption:"RAW", data:[{range:"POSTY!A1", values: backupPadRows(postyBackupRows(), 17, 300)}]})
+      body: JSON.stringify({valueInputOption:"RAW", data:[{range:"POSTY!A1", values: backupPadRows(postyBackupRows(), 22, 300)}]})
   }).then(function(r){
     if(r.status===401){ window.__gcalToken=null; }
     if(r.ok){ postyBackupStatus = "ok"; backupSyncSucceeded("posty"); renderAll(); }
