@@ -4268,14 +4268,15 @@ function inferPostFormat(p){
   if(n===1) return "Zdjęcie";
   return "";
 }
-function syncContentCalendarFromPost(p){
+function syncContentCalendarFromPost(p, poprzedniEtap){
   if(!p) return;
   var linked = state.contentCalendar.filter(function(c){ return c.sourcePostId===p.id; })[0];
   var qualifies = !p.deletedAt && p.date && (p.stage==="zaplanowany" || p.stage==="opublikowany");
   if(!qualifies){
     // 2026-12-22 — wpis planu powiązany ze szkicem/pomysłem nie znika przy zwykłym zapisaniu tego szkicu
-    var roboczy = p.stage==="szkic" || p.stage==="pomysl";
-    if(linked && !linked.deletedAt && (p.deletedAt || (!p.date && !roboczy))) linked.deletedAt = todayStr();
+    // (chyba że post właśnie został wycofany z zaplanowanych/opublikowanych — wtedy wpis schodzi z planu, a temat wraca do wolnych)
+    var roboczy = (p.stage==="szkic" || p.stage==="pomysl") && poprzedniEtap!=="zaplanowany" && poprzedniEtap!=="opublikowany";
+    if(linked && !linked.deletedAt && (p.deletedAt || !roboczy)) linked.deletedAt = todayStr();
     return;
   }
   if(linked){
@@ -4508,7 +4509,17 @@ function postTerminMinal(p){
   if(!p.date) return false;
   return p.time ? new Date(p.date+"T"+p.time) <= new Date() : p.date<todayStr();
 }
-function fbCzekaNaPublikacje(p){ var f = p.fbPublishStatus; return !!(f && f.ok && f.scheduled && p.stage!=="opublikowany" && !postTerminMinal(p)); }
+// Etap ustawiony ręcznie na „Opublikowany” przed terminem niczego nie odwołuje w Mecie, więc post dalej czeka.
+// Wyjątek: bez godziny, w dniu publikacji — wtedy etap jest jedynym znakiem, że już poszedł.
+function fbCzekaNaPublikacje(p){
+  var f = p.fbPublishStatus;
+  return !!(f && f.ok && f.scheduled && !postTerminMinal(p) && !(p.stage==="opublikowany" && !p.time && postIsToday(p)));
+}
+// Stary termin na Facebooku minął, a post dostał nowy, przyszły: tamta publikacja już go nie dotyczy, trzeba zaplanować od nowa.
+function fbNowyTermin(p, bylPoTerminie){
+  var f = p.fbPublishStatus;
+  if(bylPoTerminie && f && f.ok && f.scheduled && p.date && !postTerminMinal(p) && p.stage!=="opublikowany") p.fbPublishStatus = null;
+}
 // Zaplanowany IG przed godziną publikacji — także w dniu publikacji (inaczej „Publikuj teraz” grozi dublem).
 function igCzekaNaPublikacje(p){
   if(!p.igScheduleRequested || (p.igPublishStatus && p.igPublishStatus.ok) || postTerminMinal(p)) return false;
@@ -4551,7 +4562,8 @@ function odwolajPublikacje(id, target){
 }
 function czekajacePublikacje(p){ return {fb:fbCzekaNaPublikacje(p), ig:!!(p.igScheduleRequested && !(p.igPublishStatus && p.igPublishStatus.ok))}; }
 function trescPublikacji(p, target){
-  return JSON.stringify([p.date||null, p.time||null, (target==="fb"?p.captionFb:p.captionIg)||"", p.brand, p.images||[], !!p.isCarousel, target==="fb"?(p.fbImage||""):"", p.video||null, p.cover||"", p.platform||null]);
+  // przycięte i ujednolicone tak jak przy zapisie okna — sam zapis bez zmian nie może odwołać publikacji
+  return JSON.stringify([p.date||null, p.time||null, ((target==="fb"?p.captionFb:p.captionIg)||"").trim(), p.brand, (p.images||[]).map(normalizeImageUrl).filter(Boolean), !!p.isCarousel, target==="fb"?(p.fbImage||""):"", normalizeVideoUrl(p.video||"")||null, p.cover||"", p.platform||null]);
 }
 // Etykieta "Zaplanowano"/"Opublikowano" na zielono, TRWALE widoczna dopóki stan faktycznie
 // na to wskazuje — nie znika, nie jest zastępowana przez przycisk (Damian klikał "Zaplanuj"
@@ -5692,8 +5704,10 @@ function savePostModal(){
         JSON.stringify(p.images||[])!==JSON.stringify(images) || !!p.isCarousel!==isCarousel ||
         (p.fbImage||"")!==fbImage || (p.video||null)!==video || (p.cover||"")!==cover || p.platform!==platform
       );
+      var poTerminie = postTerminMinal(p);
       p.title=title; p.brand=brand; p.platform=platform; p.stage=stage; p.date=date; p.time=time; p.captionFb=captionFb; p.firstCommentFb=firstCommentFb; p.captionIg=captionIg; p.images=images; p.isCarousel=isCarousel; p.fbImage=fbImage; p.video=video; p.cover=cover;
       if(category!==undefined) p.category = category;
+      fbNowyTermin(p, poTerminie);
       if(igScheduleStale){
         // Zmiana danych posta unieważnia wcześniejszą zgodę na automatyczną publikację —
         // zaplanowane zadanie Cloud Tasks dotyczyłoby już nieaktualnej treści/daty.
@@ -5715,7 +5729,7 @@ function savePostModal(){
   if(stage==="opublikowany" && prevStage!=="opublikowany"){
     ceoAwardXpEvent(video ? "reelPublished" : "postPublished");
   }
-  if(p) syncContentCalendarFromPost(p);
+  if(p) syncContentCalendarFromPost(p, prevStage);
   closePostModal();
   save(); renderAll();
 }
@@ -5752,8 +5766,9 @@ function readSzkicFieldsInto(p){
 // Zapis pól szkicu; jeśli był już zaplanowany, a zmieniło się coś, co idzie do publikacji — odwołaj starą wersję.
 function zapiszPolaSzkicu(p){ zmienZaplanowany(p, function(){ readSzkicFieldsInto(p); }); }
 function zmienZaplanowany(p, zmien){
-  var czeka = czekajacePublikacje(p), fb = trescPublikacji(p,"fb"), ig = trescPublikacji(p,"ig");
+  var czeka = czekajacePublikacje(p), fb = trescPublikacji(p,"fb"), ig = trescPublikacji(p,"ig"), poTerminie = postTerminMinal(p);
   zmien();
+  fbNowyTermin(p, poTerminie);
   var doFb = czeka.fb && trescPublikacji(p,"fb")!==fb, doIg = czeka.ig && trescPublikacji(p,"ig")!==ig;
   if(doFb) odwolajPublikacje(p.id, "fb");
   if(doIg) odwolajPublikacje(p.id, "ig");
@@ -8377,6 +8392,7 @@ function saveTaskModal(){
         t2.title = title; t2.category = category; t2.scope = scope; t2.recurWeekday = null;
         if(t2.completedAt) t2.completedAt = date; else t2.createdAt = date;
         przywrocNieruszone(t2, przed2, ctx.start, teraz, {title:"tmTitle", category:"tmCategory", scope:["tmScope","tmRecur"], recurWeekday:"tmRecur", completedAt:"tmDate", createdAt:"tmDate"});
+        if(!t2.completedAt && !t2.createdAt) t2.createdAt = date; // rekord bez daty dostaje tę pokazaną w oknie
         poEdycji(zadUndoStack, t2);
       }
     } else {
@@ -22855,7 +22871,8 @@ function pilnujWyslania(){
   }, 1000);
 }
 window.addEventListener("beforeunload", function(e){
-  if(niewyslaneOd && (navigator.onLine===false || Date.now()-niewyslaneOd>5000)){ e.preventDefault(); e.returnValue = ""; }
+  // __publishingIds: trwa publikacja albo jej odwołanie — zamknięcie karty teraz zostawiłoby fałszywy status posta
+  if(Object.keys(window.__publishingIds||{}).length || (niewyslaneOd && (navigator.onLine===false || Date.now()-niewyslaneOd>5000))){ e.preventDefault(); e.returnValue = ""; }
 });
 function scheduleFirestorePush(){
   pendingPush = true;
