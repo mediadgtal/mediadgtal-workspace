@@ -15580,6 +15580,10 @@ function crmPullT4AStatuses(){
    żeby nie ciągnąć całego arkusza co 45s. */
 var crmT4AReconcileStatus = "idle";
 var crmT4AReconcileResult = null;
+function t4aRdzenNazwy(nazwa, miasto){
+  var slowa = function(v){ return " "+normalizeName(v).replace(/[^a-z0-9]+/g," ").trim()+" "; };
+  return slowa(nazwa).replace(slowa(miasto)," ").split(" ").filter(function(w){ return w && ["studio","szkola","akademia","tanca","tancow"].indexOf(w)===-1; }).join(" ");
+}
 function crmReconcileT4AFromSheet(){
   if(!window.__gcalToken){ alert('Połącz się z Google (przycisk "Połącz z Google" u góry), żeby sprawdzić arkusz Tomka.'); return; }
   crmT4AReconcileStatus = "loading";
@@ -15619,8 +15623,10 @@ function crmReconcileT4AFromSheet(){
             c = active.filter(function(x){
               if(!wolny(x)) return false;
               if((x.city||"").trim() !== city) return false;
-              var xn = normalizeName(x.name);
-              return xn.length>=4 && (xn.indexOf(normName)!==-1 || normName.indexOf(xn)!==-1);
+              // 2026-12-24 — samo „jedna nazwa zawiera drugą” łączyło „Dance” z „Dance Factory” i następny zapis kasował
+              // dane tamtej szkoły. Nazwy mogą się różnić tylko miastem albo słowem typu „studio”, a dokładny wiersz ma pierwszeństwo.
+              var xr = t4aRdzenNazwy(x.name, city);
+              return !!xr && xr===t4aRdzenNazwy(name, city) && !rows.some(function(w){ return normalizeName(w[0])===normalizeName(x.name) && (w[3]||"").toString().trim()===city; });
             })[0];
           }
           if(c){ c.t4aSheetRow = rowNum; c.t4aSheetName = t4aNazwa(name); linkedNow++; }
