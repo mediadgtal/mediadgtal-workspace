@@ -5046,7 +5046,8 @@ function renameIdeaCategory(oldName){
   if(!newName || newName===oldName) return;
   var list = state.ideaCategories[postyFilter] || [];
   var idx = list.indexOf(oldName);
-  if(idx!==-1) list[idx] = newName;
+  if(list.indexOf(newName)!==-1) list = state.ideaCategories[postyFilter] = list.filter(function(c){ return c!==oldName; }); // taka już jest — łączymy
+  else if(idx!==-1) list[idx] = newName;
   state.posts.forEach(function(p){ if(p.brand===postyFilter && p.category===oldName) p.category = newName; });
   save(); renderAll();
 }
@@ -8788,8 +8789,8 @@ function calEventsForDay(dstr, gcalEvents){
     var dwd = (new Date(dstr+"T00:00:00").getDay()+6)%7;
     dayEvents = state.events.filter(function(e){
       if(e.date===dstr) return true;
-      if(e.recurWeekday!=null && e.recurWeekday===dwd && dstr>=e.date) return true;
-      return false;
+      if(e.recurWeekday!=null) return e.recurWeekday===dwd && dstr>=e.date;
+      return !!e.endDate && dstr>e.date && dstr<=e.endDate;
     });
   }
   return (lokalne||[]).concat(dayEvents.map(function(e){
@@ -8802,8 +8803,8 @@ function calEventsForDay(dstr, gcalEvents){
     }
     var cal = state.calendars.filter(function(c){return c.name===e.calendar;})[0] || {color:"#8a8390"};
     return {
-      color: cal.color, title: e.title, time: e.time,
-      ctx: {existing:true, source:"local", id:e.id, title:e.title, date:e.date, time:e.time, calendar:e.calendar}
+      color: cal.color, title: e.title, time: dstr===e.date || e.recurWeekday!=null ? e.time : null,
+      ctx: {existing:true, source:"local", id:e.id, title:e.title, date:e.date, time:e.time, endTime:e.endTime, calendar:e.calendar, rawStartDate:e.date, rawEndDate:e.endDate}
     };
   }));
 }
@@ -8912,11 +8913,12 @@ function saveEventModal(){
       alert("Nie udało się zapisać wydarzenia w Google Calendar — spróbuj połączyć ponownie.");
     });
   } else {
+    var koniecDnia = endDateIn>date ? endDateIn : null; // 2026-12-24 — data i godzina zakończenia przepadały
     if(ctx.existing){
       var t = state.events.filter(function(x){return x.id===ctx.id;})[0];
-      if(t){ t.title=title; t.date=date; t.time=time||null; t.calendar=calName; if(t.recurWeekday!=null) t.recurWeekday = (new Date(date+"T00:00:00").getDay()+6)%7; save(); }
+      if(t){ t.title=title; t.date=date; t.time=time||null; t.calendar=calName; t.endDate=koniecDnia; t.endTime=endTimeIn||null; if(t.recurWeekday!=null) t.recurWeekday = (new Date(date+"T00:00:00").getDay()+6)%7; save(); }
     } else {
-      var newEv = {id:uid("ev"), title:title, date:date, time:time||null, location:null, calendar:calName};
+      var newEv = {id:uid("ev"), title:title, date:date, time:time||null, location:null, calendar:calName, endDate:koniecDnia, endTime:endTimeIn||null};
       if(isRecur){ newEv.recurWeekday = (new Date(date+"T00:00:00").getDay()+6)%7; }
       state.events.push(newEv);
       save();
@@ -10252,6 +10254,7 @@ function saveClientOpsClientModal(){
   c.typOferty = CLIENT_OPS_OFERTA_LABEL[c.oferta];
   var isNew = !isEdit;
   if(isNew){ state.clientOps.clients.push(c); pushClientOpsUndo({type:"addClient", id:c.id}); }
+  if(ctx.przedluzenieZad) state.clientOps.historia.push({id:uid("coh"), clientId:c.id, date:todayStr(), type:"zmiana_umowy", text:"Umowa przedłużona.", taskId:ctx.przedluzenieZad});
   clientOpsSyncKlienciBilling(c);
   var added = regenerateClientOpsAutoTasks(c.id, {isNew:isNew, poprzedniStart:poprzedniStart, poprzedniKoniec:poprzedniKoniec});
   var koniec = computeKoniecDate(c);
@@ -10441,9 +10444,8 @@ function clientOpsResolveExtension(taskId, decision){
   clientOpsCompleteTask(taskId, "Decyzja o przedłużeniu: "+label);
   if(!c) return;
   if(decision==="przedluzone"){
-    state.clientOps.historia.push({id:uid("coh"), clientId:c.id, date:todayStr(), type:"zmiana_umowy", text:"Umowa przedłużona.", taskId:taskId});
-    save(); renderAll();
-    openClientOpsClientModal(c.id, {renewal:true});
+    openClientOpsClientModal(c.id);
+    if(window.__coModalCtx) window.__coModalCtx.przedluzenieZad = taskId; // wpis „Umowa przedłużona” dopiero po „Zapisz”
     var startEl = document.getElementById("coStart");
     if(startEl){
       var oldKoniec = computeKoniecDate(c);
@@ -16597,6 +16599,7 @@ function closeCrmModal(){
 function crmConvertToClientOps(id){
   var c = state.crmContacts.filter(function(x){ return x.id===id; })[0];
   if(!c) return;
+  saveCrmModal(); // 2026-12-24 — pola wpisane w oknie, a niezapisane, przepadały
   closeCrmModal();
   currentTab = "clientops";
   clientOpsView = "dashboard";
