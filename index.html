@@ -15949,31 +15949,45 @@ function crmT4ABlad(c, e){
   console.error("Synchronizacja z arkuszem Tomka ("+(c.name||"")+"):", e);
   crmT4ACreating[c.id] = false; crmT4ASyncStatus[c.id] = "error"; crmT4APowod[c.id] = /arkuszu/.test(e && e.message) ? e.message : ""; renderAll(); crmRefreshT4ABlock(c.id);
 }
-// Wiersz kontaktu wg nazwy; przy kilku szkołach o tej samej nazwie rozstrzyga miasto, a wiersz trzymany
-// już przez inny kontakt o tej nazwie jest zajęty. rows = A2:R (co najmniej A2:D). Zwraca numer albo 0.
+// 2026-12-24 — sama nazwa nie wystarcza: gdy Tomek usunął nasz wiersz, a została szkoła o tej samej nazwie w innym
+// mieście, nadpisywaliśmy jej dane. Obok nazwy pamiętamy więc miasto ostatnio widziane w arkuszu (widziane) — dzięki
+// temu zmiana miasta w aplikacji dalej trafia do właściwego wiersza. widziane==null: rekord sprzed tej zmiany.
+function t4aMiastoOk(wiersz, miasto, widziane){
+  var m = normalizeCityName((wiersz||[])[3]), n = normalizeCityName(miasto);
+  return !m || m===n || m===widziane || (!n && !widziane);
+}
+function t4aTenWiersz(wiersz, miasto, widziane){ return widziane==null || t4aMiastoOk(wiersz, miasto, widziane); }
+// Wiersz wg nazwy i miasta; zajety(numer) — trzyma go już inny nasz rekord. Zwraca numer albo 0 (nie ma albo nie wiadomo który).
+function t4aSzukajWiersza(rows, nazwa, miasto, widziane, zajety){
+  var kand = [], n = normalizeCityName(miasto);
+  var m = function(rn){ return normalizeCityName(rows[rn-2][3]); };
+  for(var i=0; nazwa && i<rows.length; i++) if(t4aNazwa(rows[i][0])===nazwa && !zajety(i+2)) kand.push(i+2);
+  var trafiony = (widziane && kand.filter(function(rn){ return m(rn)===widziane; })[0]) || (n && kand.filter(function(rn){ return m(rn)===n; })[0]);
+  if(trafiony) return trafiony;
+  kand = kand.filter(function(rn){ return t4aMiastoOk(rows[rn-2], miasto, widziane); });
+  return kand.length && kand.every(function(rn){ return m(rn)===m(kand[0]); }) ? kand[0] : 0;
+}
+// Najpierw obecna nazwa, potem ta ostatnio widziana w arkuszu (nazwa zmieniona w aplikacji, a wiersze przestawione).
 function crmT4AZnajdzWiersz(c, rows){
-  var miasto = normalizeCityName(c.city), byl = !!(c.t4aSheetRow || c.t4aSheetName);
-  // Najpierw obecna nazwa, potem ta ostatnio widziana w arkuszu (nazwa zmieniona w aplikacji, a wiersze przestawione).
-  var nazwy = [t4aNazwa(c.name), c.t4aSheetName].filter(function(n, i, a){ return n && a.indexOf(n)===i; });
-  for(var k=0;k<nazwy.length;k++){
-    var wolne = [];
-    for(var i=0;i<rows.length;i++){
-      var rn = i+2, m = normalizeCityName(rows[i][3]);
-      if(t4aNazwa(rows[i][0])!==nazwy[k]) continue;
-      if(state.crmContacts.some(function(x){ return x.id!==c.id && !x.deletedAt && x.t4aSheetRow===rn && (t4aNazwa(x.name)===nazwy[k] || x.t4aSheetName===nazwy[k]); })) continue;
-      if(!m || !miasto || m===miasto) return rn;
-      wolne.push(rn);
-    }
-    // Kontakt miał już wiersz, a inaczej wpisane miasto to jedyna różnica — to dalej ta sama szkoła, nie dopisuj drugiej.
-    if(byl && wolne.length===1) return wolne[0];
-  }
-  return 0;
+  var szukaj = function(nazwa){
+    return t4aSzukajWiersza(rows, nazwa, c.city, c.t4aSheetCity, function(rn){
+      return state.crmContacts.some(function(x){ return x.id!==c.id && !x.deletedAt && x.t4aSheetRow===rn && (t4aNazwa(x.name)===nazwa || x.t4aSheetName===nazwa) && t4aTenWiersz(rows[rn-2], x.city, x.t4aSheetCity); });
+    });
+  };
+  return szukaj(t4aNazwa(c.name)) || szukaj(c.t4aSheetName);
 }
 // Kontakty połączone kiedyś „po podobnej nazwie” (np. „Studio X” w arkuszu, „Studio X Wrocław” w aplikacji) nie mają
-// zapamiętanej nazwy z arkusza. Uznajemy zapisany wiersz, gdy jedna nazwa zawiera drugą, a miasto jest to samo.
+// zapamiętanej nazwy z arkusza. Uznajemy zapisany wiersz, gdy miasto jest to samo, a nazwy różnią się tylko miastem
+// albo słowem typu „studio” („Dance” i „Dance Factory” to dwie różne szkoły).
 function crmT4APodobny(c, wiersz){
-  var a = t4aNazwa(c.name), b = t4aNazwa(wiersz[0]), m = normalizeCityName(wiersz[3]);
-  return !c.t4aSheetName && Math.min(a.length, b.length)>=5 && (a.indexOf(b)!==-1 || b.indexOf(a)!==-1) && !!m && m===normalizeCityName(c.city);
+  var m = normalizeCityName(wiersz[3]);
+  if(c.t4aSheetName || !m || m!==normalizeCityName(c.city)) return false;
+  var rdzen = function(v){
+    return (" "+normalizeName(v).replace(/[^a-z0-9]+/g," ")+" ").replace(" "+m.replace(/[^a-z0-9]+/g," ")+" "," ")
+      .split(" ").filter(function(w){ return w && ["studio","szkola","akademia","tanca","tancow"].indexOf(w)===-1; }).join(" ");
+  };
+  var a = rdzen(c.name);
+  return !!a && a===rdzen(wiersz[0]);
 }
 // Pierwszy CAŁKIEM pusty wiersz (niezaznaczone checkboxy = false się nie liczą) — sama pusta kolumna A nie
 // wystarcza, bo wiersz mógł mieć dane w innych kolumnach.
@@ -16042,6 +16056,7 @@ function crmT4AZapisany(c, rn, wyslane){
   c = crmT4AZywy(c);
   c.t4aSheetRow = rn;
   c.t4aSheetName = t4aNazwa(wyslane[0]);
+  c.t4aSheetCity = normalizeCityName(wyslane[3]);
   c.t4aDirty = JSON.stringify(t4aRowFull(c)) !== JSON.stringify(wyslane);
   save();
   crmT4ASyncStatus[c.id] = "ok"; renderAll(); crmRefreshT4ABlock(c.id);
@@ -16062,7 +16077,7 @@ function crmPushT4ARow(c){
     var rows = data.values||[];
     c = crmT4AZywy(c);
     var komorka = t4aNazwa((rows[rn-2]||[])[0]);
-    if(komorka && (komorka===t4aNazwa(c.name) || komorka===c.t4aSheetName)) return crmPushT4ARowActual(c, rn);
+    if(komorka && (komorka===t4aNazwa(c.name) || komorka===c.t4aSheetName) && t4aTenWiersz(rows[rn-2], c.city, c.t4aSheetCity)) return crmPushT4ARowActual(c, rn);
     // Wiersze w arkuszu zostały przestawione: szukamy aktualnego wiersza po nazwie (i mieście).
     var realRow = crmT4AZnajdzWiersz(c, rows);
     // 2026-12-22 — nie znaleziono: dawniej ufaliśmy zapamiętanemu numerowi ("pewnie zmiana nazwy w aplikacji")
@@ -16072,7 +16087,7 @@ function crmPushT4ARow(c){
     // ten sam numer wiersza dostały kiedyś dwa nasze kontakty (stary błąd) i wiersz należy do tego drugiego — dopisz ten od nowa
     if(!realRow && state.crmContacts.some(function(x){ return x.id!==c.id && !x.deletedAt && x.t4aSheetRow===rn && t4aNazwa(x.name)===komorka; })){ c.t4aSheetRow = null; return crmFindOrCreateT4ARow(c); }
     if(!realRow && crmT4APodobny(c, rows[rn-2])) return crmPushT4ARowActual(c, rn);
-    if(!realRow) throw new Error("w wierszu "+rn+" jest inna szkoła, a tej nie ma w arkuszu — nic nie nadpisuję");
+    if(!realRow) throw new Error("w wierszu "+rn+" jest inna szkoła albo inne miasto, a tej nie ma w arkuszu — nic nie nadpisuję");
     return crmPushT4ARowActual(c, realRow);
   });
 }
@@ -16148,8 +16163,10 @@ function crmPullT4AStatuses(){
         if(c.t4aDirty) return; // zmienione w trakcie pobierania — najpierw nasza zmiana idzie do arkusza
         var row = (vr.values && vr.values[0]) || [];
         var cell = t4aNazwa(row[0]), expected = t4aNazwa(c.name);
-        if(expected && cell !== expected && cell !== c.t4aSheetName){ mismatched.push(c); return; }
+        if(expected && ((cell !== expected && cell !== c.t4aSheetName) || !t4aTenWiersz(row, c.city, c.t4aSheetCity))){ mismatched.push(c); return; }
         if(cell && c.t4aSheetName !== cell){ c.t4aSheetName = cell; changed = true; }
+        var mKom = normalizeCityName(row[3]);
+        if(cell && c.t4aSheetCity !== mKom && t4aMiastoOk(row, c.city, c.t4aSheetCity)){ c.t4aSheetCity = mKom; changed = true; }
         if(crmApplyT4APullRow(c, row)) changed = true;
       });
       if(!mismatched.length){
@@ -16169,7 +16186,7 @@ function crmPullT4AStatuses(){
           mismatched.forEach(function(c){
             c = crmT4AZywy(c);
             var rn = crmT4AZnajdzWiersz(c, data2.values||[]);
-            if(rn){ c.t4aSheetRow = rn; c.t4aSheetName = t4aNazwa(data2.values[rn-2][0]); toRefetch.push(c); }
+            if(rn){ c.t4aSheetRow = rn; c.t4aSheetName = t4aNazwa(data2.values[rn-2][0]); c.t4aSheetCity = normalizeCityName(data2.values[rn-2][3]); toRefetch.push(c); }
             else { console.warn("crmPullT4AStatuses: nie znaleziono wiersza dla kontaktu w arkuszu Tomka:", c.name); }
           });
           if(!toRefetch.length){
@@ -16226,9 +16243,11 @@ function crmReconcileT4AFromSheet(){
         if(!name) return;
         // 2026-12-22 — sam numer wiersza nie wystarcza: po wstawieniu wiersza przez Tomka kontakty dostawały
         // statusy i notatki sąsiedniej szkoły. Numer liczy się tylko, gdy zgadza się też nazwa.
-        var pasuje = function(x, nazwa){ return normalizeName(nazwa)===normalizeName(x.name) || (!!x.t4aSheetName && t4aNazwa(nazwa)===x.t4aSheetName); };
-        var wolny = function(x){ return !x.t4aSheetRow || !pasuje(x, (rows[x.t4aSheetRow-2]||[])[0]); };
-        var c = active.filter(function(x){ return x.t4aSheetRow===rowNum && pasuje(x, name); })[0];
+        var pasuje = function(x, w){
+          return (normalizeName(w[0])===normalizeName(x.name) || (!!x.t4aSheetName && t4aNazwa(w[0])===x.t4aSheetName)) && t4aTenWiersz(w, x.city, x.t4aSheetCity);
+        };
+        var wolny = function(x){ return !x.t4aSheetRow || !pasuje(x, rows[x.t4aSheetRow-2]||[]); };
+        var c = active.filter(function(x){ return x.t4aSheetRow===rowNum && pasuje(x, row); })[0];
         if(!c){
           var city = (row[3]||"").toString().trim();
           var normName = normalizeName(name);
@@ -16247,7 +16266,7 @@ function crmReconcileT4AFromSheet(){
               return xn.length>=4 && (xn.indexOf(normName)!==-1 || normName.indexOf(xn)!==-1);
             })[0];
           }
-          if(c){ c.t4aSheetRow = rowNum; c.t4aSheetName = t4aNazwa(name); linkedNow++; }
+          if(c){ c.t4aSheetRow = rowNum; c.t4aSheetName = t4aNazwa(name); c.t4aSheetCity = normalizeCityName(city); linkedNow++; }
         }
         if(!c) return;
         var t = crmGetT4A(c);
@@ -16310,22 +16329,21 @@ function t4aCliPushRow(r){
     var rows = data.values||[];
     r = t4aCliZywy(r);
     var komorka = r.sheetRow ? t4aNazwa((rows[r.sheetRow-2]||[])[0]) : "";
-    var rn = (komorka && (komorka===nazwa || komorka===r.sheetName)) ? r.sheetRow : 0;
+    var rn = (komorka && (komorka===nazwa || komorka===r.sheetName) && t4aTenWiersz(rows[r.sheetRow-2], r.lokalizacja, r.sheetCity)) ? r.sheetRow : 0;
     [nazwa, r.sheetName].forEach(function(n){ // potem nazwa ostatnio widziana w arkuszu (zmieniona w aplikacji)
-      for(var i=0;n && i<rows.length && !rn;i++){
-        if(t4aNazwa(rows[i][0])!==n) continue;
-        if(!state.t4aClients.some(function(x){ return x.id!==r.id && x.sheetRow===i+2 && (t4aNazwa(x.nazwaStudia)===n || x.sheetName===n); })) rn = i+2;
-      }
+      if(!rn) rn = t4aSzukajWiersza(rows, n, r.lokalizacja, r.sheetCity, function(nr){
+        return state.t4aClients.some(function(x){ return x.id!==r.id && x.sheetRow===nr && (t4aNazwa(x.nazwaStudia)===n || x.sheetName===n) && t4aTenWiersz(rows[nr-2], x.lokalizacja, x.sheetCity); });
+      });
     });
     var nasz = state.t4aClients.some(function(x){ return x.id!==r.id && x.sheetRow===r.sheetRow && t4aNazwa(x.nazwaStudia)===komorka; }); // patrz crmPushT4ARow
-    if(!rn && r.sheetRow && komorka && !nasz) throw new Error("w wierszu "+r.sheetRow+" jest inny klient, a tego nie ma w arkuszu — nic nie nadpisuję");
+    if(!rn && r.sheetRow && komorka && !nasz) throw new Error("w wierszu "+r.sheetRow+" jest inny klient albo inne miasto, a tego nie ma w arkuszu — nic nie nadpisuję");
     if(!rn) rn = t4aPustyWiersz(rows);
     var wyslane = t4aCliSheetRowValues(r);
     return t4aFetchJson("/values/"+encodeURIComponent(T4ACLI_SHEET_TAB+"!A"+rn+":P"+rn)+"?valueInputOption=USER_ENTERED", {
       method:"PUT", body: JSON.stringify({values:[wyslane]})
     }).then(function(){
       r = t4aCliZywy(r);
-      r.sheetRow = rn; r.sheetName = t4aNazwa(wyslane[0]);
+      r.sheetRow = rn; r.sheetName = t4aNazwa(wyslane[0]); r.sheetCity = normalizeCityName(wyslane[3]);
       r.sheetDirty = JSON.stringify(t4aCliSheetRowValues(r)) !== JSON.stringify(wyslane);
       save();
       t4aCliSyncStatus[r.id] = "ok"; renderAll();
