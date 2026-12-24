@@ -2947,7 +2947,7 @@ function renderAll(){
   if(wcisnieteOd && Date.now()-wcisnieteOd<1500){ clearTimeout(window.__odlozonyKlik); window.__odlozonyKlik = setTimeout(renderAll, 60); return; }
   // 2026-12-23 — odświeżenie w tle w trakcie wpisywania daty z klawiatury kasowało ją w połowie; poczekaj, aż pole straci fokus
   var poleDaty = document.activeElement;
-  if(!window.event && poleDaty && poleDaty.type==="date" && document.getElementById("content").contains(poleDaty)){
+  if(!window.event && !window.__zapisDaty && poleDaty && poleDaty.type==="date" && document.getElementById("content").contains(poleDaty)){
     clearTimeout(window.__odlozonyRender); window.__odlozonyRender = setTimeout(renderAll, 1000); return;
   }
   renderNav();
@@ -2984,7 +2984,8 @@ function poleZmienione(f){
     var domyslna = Array.prototype.filter.call(f.options, function(o){ return o.defaultSelected; })[0] || f.options[0];
     return !!domyslna && f.value!==domyslna.value;
   }
-  return f.value!==f.defaultValue.replace(/\r\n?/g, "\n");
+  if(f.tagName==="TEXTAREA") return f.value!==f.defaultValue.replace(/\r\n?/g, "\n");
+  return f.value!==f.defaultValue.replace(/[\r\n]/g, ""); // zwykłe pole samo wycina znaki nowej linii
 }
 function zapamietajNiezapisane(root){
   root.querySelectorAll("[data-zachowaj]").forEach(function(box){
@@ -16979,8 +16980,10 @@ function dataZPola(el, zapisz, id, teraz){
   clearTimeout(el._zegar);
   if(!teraz){ el._zegar = setTimeout(function(){ dataZPola(el, zapisz, id, true); }, 3000); return; }
   if(el.value===el.defaultValue) return;
+  if(/^0/.test(el.value)){ if(el!==document.activeElement) el.value = el.defaultValue; return; } // rok w połowie wpisywania, np. 0202
   el.defaultValue = el.value;
-  zapisz(id, el.value);
+  window.__zapisDaty = true; // to zapis tej daty, a nie odświeżenie w tle — ekran ma się przerysować od razu
+  try{ zapisz(id, el.value); } finally { window.__zapisDaty = false; }
 }
 function crmSetLastContact(id, val){
   var c = state.crmContacts.filter(function(x){ return x.id===id; })[0];
@@ -21486,6 +21489,10 @@ function maybeAutoSyncSocial(retries){
     return;
   }
   if(state._socialAutoSyncDate === todayStr()) return;
+  if(typeof fbPagesLoading!=="undefined" && fbPagesLoading){ // trwa pobieranie stron zaraz po połączeniu — spróbuj, gdy się skończy
+    if(retries < 30) setTimeout(function(){ maybeAutoSyncSocial(retries+1); }, 1000);
+    return;
+  }
   // 2026-12-23 — gdy Facebook nie odpowiadał: odnowienie tokenu → zapis → odczyt z bazy → znów odnowienie, w kółko. Najwyżej raz na 10 min.
   if(Date.now()-(window.__fbAutoProba||0) < 10*60000) return;
   window.__fbAutoProba = Date.now();
@@ -21806,7 +21813,7 @@ function bladZapisu(gdzie, err){
 var przyStarcie = []; // funkcje zapamiętujące stan kolekcji, wołane na początku startSync()
 function mapaJson(lista){
   var m = {};
-  (lista||[]).forEach(function(x){ if(x && x.id) m[x.id] = JSON.stringify(x); });
+  (Array.isArray(lista)?lista:[]).forEach(function(x){ if(x && x.id) m[x.id] = JSON.stringify(x); });
   return m;
 }
 function mapaJsonPol(obj){
@@ -22859,6 +22866,8 @@ function pilnujWyslania(){
   if(niewyslaneOd) return;
   niewyslaneOd = Date.now();
   var pyta = false, zegar = setInterval(function(){
+    // szybkie zmiany jedna po drugiej odsuwają samą wysyłkę — to nie brak połączenia, czas liczymy od ostatniej z nich
+    if(!pyta && pendingPush && window.__daneZSerwera && navigator.onLine!==false) niewyslaneOd = Date.now();
     if(Date.now()-niewyslaneOd>5000) setSyncStatus("⚠ Brak połączenia — nie zamykaj karty, zmiany czekają na wysłanie");
     if(pyta || pendingPush || !window.__daneZSerwera) return;
     pyta = true;
