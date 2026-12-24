@@ -7616,7 +7616,7 @@ function openCardTxModal(opts){
     '<button class="btn small" onclick="saveCardTxModal()">Zapisz</button>'+
     '</div></div></div>';
   document.body.insertAdjacentHTML("beforeend", html);
-  window.__cardTxModalCtx = {id: opts.id||null};
+  window.__cardTxModalCtx = {id: opts.id||null, start: wartosciOkna("cardTxModal")};
 }
 function closeCardTxModal(){
   var el = document.getElementById("cardTxModal");
@@ -7633,7 +7633,11 @@ function saveCardTxModal(){
   var ctx = window.__cardTxModalCtx || {};
   if(ctx.id){
     var t = state.creditCard.transactions.filter(function(x){ return x.id===ctx.id; })[0];
-    if(t){ t.type=type; t.date=date; t.name=name; t.amount=amount; }
+    if(t){
+      var przed = Object.assign({}, t);
+      t.type=type; t.date=date; t.name=name; t.amount=amount;
+      przywrocNieruszone(t, przed, ctx.start, wartosciOkna("cardTxModal"), {type:"ctType", date:"ctDate", name:"ctName", amount:"ctAmount"});
+    }
   } else {
     state.creditCard.transactions.push({id:uid("cctx"), type:type, date:date, name:name, amount:amount});
   }
@@ -7675,7 +7679,7 @@ function openDebtModal(opts){
     '<button class="btn small" onclick="saveDebtModal()">Zapisz</button>'+
     '</div></div></div>';
   document.body.insertAdjacentHTML("beforeend", html);
-  window.__debtModalCtx = {id: opts.id||null};
+  window.__debtModalCtx = {id: opts.id||null, start: wartosciOkna("debtModal")};
 }
 function closeDebtModal(){
   var el = document.getElementById("debtModal");
@@ -7691,7 +7695,11 @@ function saveDebtModal(){
   if(!state.debts) state.debts = [];
   if(ctx.id){
     var d = state.debts.filter(function(x){ return x.id===ctx.id; })[0];
-    if(d){ d.name=name; d.principal=principal; d.startDate=startDate; d.note=note; }
+    if(d){
+      var przed = Object.assign({}, d);
+      d.name=name; d.principal=principal; d.startDate=startDate; d.note=note;
+      przywrocNieruszone(d, przed, ctx.start, wartosciOkna("debtModal"), {name:"dmName", principal:"dmPrincipal", startDate:"dmStartDate", note:"dmNote"});
+    }
   } else {
     state.debts.push({id:uid("debt"), name:name, principal:principal, startDate:startDate, note:note, repayments:[]});
   }
@@ -7777,7 +7785,7 @@ function openFinanceModal(opts){
     '<button class="btn small" onclick="saveFinanceModal()">Zapisz</button>'+
     '</div></div></div>';
   document.body.insertAdjacentHTML("beforeend", html);
-  window.__financeModalCtx = {id: opts.id||null};
+  window.__financeModalCtx = {id: opts.id||null, start: wartosciOkna("financeModal")};
 }
 function closeFinanceModal(){
   var el = document.getElementById("financeModal");
@@ -7797,7 +7805,12 @@ function saveFinanceModal(){
   var ctx = window.__financeModalCtx || {};
   if(ctx.id){
     var e = state.financeEntries.filter(function(x){ return x.id===ctx.id; })[0];
-    if(e){ e.name=name; e.amount=amount; e.category=category; e.month=month; e.method=method; e.createdAt=createdAt; }
+    if(e){
+      // 2026-12-24 — pola nieruszone w oknie zostają takie, jak przyszły w tym czasie z innego urządzenia
+      var przed = Object.assign({}, e);
+      e.name=name; e.amount=amount; e.category=category; e.month=month; e.method=method; e.createdAt=createdAt;
+      przywrocNieruszone(e, przed, ctx.start, wartosciOkna("financeModal"), {name:"fmName", amount:"fmAmount", category:"fmCategory", month:"fmMonth", method:"fmMethod", createdAt:"fmCreatedAt"});
+    }
   } else {
     state.financeEntries.push({id:uid("fin"), month:month, category:category, name:name, amount:amount, method:method, createdAt:createdAt});
   }
