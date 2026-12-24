@@ -22467,6 +22467,7 @@ function dolaczZmianyZSerwera(lokalny, wspolnyJson, serwer){
     Object.keys(Object.assign({}, w, z)).forEach(function(k){
       var a = JSON.stringify(l[k])===undefined ? undefined : j({v:l[k]}), b = w[k]===undefined ? undefined : j({v:w[k]}), c = z[k]===undefined ? undefined : j({v:z[k]});
       if(b===c || a===c) return;
+      if((k==="t4aDirty" || k==="sheetDirty") && l[k]) return; // „do wysłania do arkusza” dotyczy też tutejszej zmiany, której drugie urządzenie nie wysłało
       if(a===b){ if(c===undefined) delete l[k]; else l[k] = z[k]; }
       else if((k==="log" || k==="t4a") && mapa(l[k]) && mapa(w[k]) && mapa(z[k])) polacz(l[k], w[k], z[k]);
     });
