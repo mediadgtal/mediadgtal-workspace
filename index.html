@@ -16598,7 +16598,7 @@ function crmAutoAssignCategories(){
   candidates.forEach(function(c){
     var guess = crmGuessCategory(c.name);
     if(guess){
-      changes.push({id:c.id, prevCategory:c.category});
+      changes.push({id:c.id, prevCategory:c.category, next:guess});
       if(state.crmCategories.indexOf(guess)===-1) state.crmCategories.push(guess);
       c.category = guess;
     }
@@ -16615,8 +16615,7 @@ function crmUndo(){
     state.crmContacts = state.crmContacts.filter(function(c){ return c.id!==a.id; });
   } else if(a.type==="edit"){
     var c = state.crmContacts.filter(function(x){ return x.id===a.id; })[0];
-    if(c){ c.name=a.prev.name; c.city=a.prev.city; c.ig=a.prev.ig; c.fb=a.prev.fb; c.website=a.prev.website; c.email=a.prev.email; c.phone=a.prev.phone; c.notes=a.prev.notes; c.category=a.prev.category; c.system=a.prev.system; c.statusT4A=a.prev.statusT4A; if(a.prev.status!==undefined) c.status=a.prev.status; if(a.prev.hot!==undefined) c.hot=a.prev.hot;
-      ["contactPerson","lastContact"].forEach(function(k){ if(k in a.prev) c[k]=a.prev[k]; });
+    if(c){ cofnijPola(c, a, Object.keys(a.prev));
       if(c.t4aSheetRow){ c.t4aDirty = true; crmSyncT4ARow(c); } }
   } else if(a.type==="softdelete" || a.type==="restore"){
     var c2 = state.crmContacts.filter(function(x){ return x.id===a.id; })[0];
@@ -16624,7 +16623,7 @@ function crmUndo(){
   } else if(a.type==="bulkcategory"){
     a.changes.forEach(function(ch){
       var c3 = state.crmContacts.filter(function(x){ return x.id===ch.id; })[0];
-      if(c3) c3.category = ch.prevCategory;
+      if(c3 && c3.category===ch.next) c3.category = ch.prevCategory; // zmieniona potem (np. na telefonie) zostaje
     });
   }
   save(); renderAll();
@@ -16818,6 +16817,7 @@ function saveCrmModal(){
         c.lastContact = lastContact;
       }
       c.name=name; c.contactPerson=contactPerson; c.city=city; c.ig=ig; c.fb=fb; c.website=website; c.email=email; c.phone=phone; c.notes=notes; c.category=category; c.system=system; c.status=status; c.hot=hot;
+      poEdycji(crmUndoStack, c);
       if(c.t4aSheetRow){ if(!c.t4aSheetName && t4aNazwa(ctx.name)!==t4aNazwa(name)) c.t4aSheetName = t4aNazwa(ctx.name); c.t4aDirty = true; crmSyncT4ARow(c); }
     }
   } else {
@@ -16876,6 +16876,7 @@ function crmInlineSaveNote(id, value){
   if(v === (c.notes||"")) return;
   pushCrmUndo({type:"edit", id:c.id, prev:{name:c.name, city:c.city, ig:c.ig, fb:c.fb, website:c.website, email:c.email, phone:c.phone, notes:c.notes, category:c.category, system:c.system}});
   c.notes = v;
+  poEdycji(crmUndoStack, c);
   save(); renderAll();
 }
 function saveCrmNoteModal(id){
@@ -16886,6 +16887,7 @@ function saveCrmNoteModal(id){
   if(el.value===el.defaultValue){ closeCrmNoteModal(); return; }
   pushCrmUndo({type:"edit", id:c.id, prev:{name:c.name, city:c.city, ig:c.ig, fb:c.fb, website:c.website, email:c.email, phone:c.phone, notes:c.notes, category:c.category, system:c.system}});
   c.notes = el.value.trim();
+  poEdycji(crmUndoStack, c);
   closeCrmNoteModal();
   save(); renderAll();
 }
@@ -22474,6 +22476,13 @@ function dolaczZmianyZSerwera(lokalny, wspolnyJson, serwer){
   })(lokalny, wspolny, serwer);
   return lokalny;
 }
+// To samo dla ustawień, które są mapą (crmMeta, cele miesięcy…). Sama zmiana pozycji w Przeglądzie kontaktów (przestawia ją już
+// rysowanie widoku) blokowała całe crmMeta, więc następny zapis cofał szablony i listę Outreach zmienione na innym urządzeniu.
+function dolaczZmianyMapy(lokalna, wspolnyJson, serwer){
+  var mapa = function(x){ return !!x && typeof x==="object" && !Array.isArray(x); };
+  if(!mapa(lokalna) || !mapa(serwer) || wspolnyJson===undefined || !mapa(JSON.parse(wspolnyJson))) return lokalna;
+  return dolaczZmianyZSerwera(lokalna, wspolnyJson, serwer);
+}
 // 2026-12-22 — czekaNaZapis: rekord usunięty lokalnie, którego usunięcie jeszcze nie poszło (debounce
 // 500ms), nie może wrócić na listę tylko dlatego, że w tym oknie przyszła zmiana z innego urządzenia.
 function mergeSnapshotArray(snap, currentArray, lastPushedMap, czekaNaZapis){
@@ -22905,9 +22914,10 @@ function makeFieldMapFirestoreSync(collectionName, getObj, setObj){
     var seen = {};
     snap.forEach(function(d){
       var data = d.data();
+      var wspolny = hasSyncedOnce ? lastPushed[d.id] : undefined;
       lastPushed[d.id] = JSON.stringify(data.value);
       seen[d.id] = true;
-      obj[d.id] = dirty[d.id] ? current[d.id] : data.value;
+      obj[d.id] = dirty[d.id] ? dolaczZmianyMapy(current[d.id], wspolny, data.value) : data.value;
     });
     Object.keys(current).forEach(function(k){
       if(!seen[k] && dirty[k]) obj[k] = current[k];
@@ -23375,7 +23385,11 @@ function startSync(){
 
   crmMigrateOldDocIfNeeded();
   unsubscribeCrmSnapshot = sluchajSerwera(crmContactsCol, function(snap){
+    // Przegląd pamięta pozycję na liście, a nie kontakt: nowy lub usunięty rekord przesuwał listę i na ekranie pojawiała się inna szkoła
+    // (także zaraz po „+ Nowy kontakt”, bo baza układa listę po swojemu).
+    var meta = window.state.crmMeta, otwarty = crmHasSyncedOnce && meta ? (window.state.crmContacts||[])[meta.reviewIndex] : null;
     window.state.crmContacts = mergeSnapshotArray(snap, window.state.crmContacts, crmLastPushed, pendingCrmPush);
+    if(otwarty) window.state.crmContacts.some(function(c, i){ if(c.id===otwarty.id) meta.reviewIndex = i; return c.id===otwarty.id; });
     crmHasSyncedOnce = true;
     originalSave();
     if(window.renderAll) window.renderAll();
