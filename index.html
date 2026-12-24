@@ -1585,7 +1585,7 @@ function migrateState(s){
       if(p.stage!=="zaplanowany" && p.stage!=="opublikowany") return;
       if(linkedIds[p.id]) return;
       s.contentCalendar.push({
-        id: uid("cc"), sourcePostId: p.id, brand: p.brand, date: p.date, day: weekdayFullPL(p.date),
+        id: "cc_"+p.id, sourcePostId: p.id, brand: p.brand, date: p.date, day: weekdayFullPL(p.date),
         format: inferPostFormat(p), category: p.category||"", topic: p.title||"", haslo: ""
       });
       linkedIds[p.id] = true;
@@ -4295,8 +4295,8 @@ function syncContentCalendarFromPost(p, poprzedniEtap){
     linked.day = weekdayFullPL(p.date);
     linked.brand = p.brand;
   } else {
-    state.contentCalendar.push({
-      id: uid("cc"), sourcePostId: p.id, brand: p.brand, date: p.date, day: weekdayFullPL(p.date),
+    state.contentCalendar.push({ // stałe id: dwa urządzenia dopisujące wpis tego samego posta tworzą jeden, nie dwa
+      id: "cc_"+p.id, sourcePostId: p.id, brand: p.brand, date: p.date, day: weekdayFullPL(p.date),
       format: inferPostFormat(p), category: p.category||"", topic: p.title||"", haslo: ""
     });
   }
@@ -8137,9 +8137,16 @@ function autoRolloverWeeklyTasks(){
   if(changed) save();
 }
 var zadOstatniTydzien = null, zadOstatniMiesiac = null;
+// 2026-12-24 — karta otwarta od wczoraj (uśpiony laptop) przenosiła zadania na nowy tydzień na starych danych i zapisem całego
+// rekordu cofała to, co w tym czasie odhaczono na telefonie. Pierwszego dnia po zmianie daty najpierw świeży odczyt z serwera.
+var zadOdczytProba = 0;
+function zadaniaZDzis(){
+  if(!window.__daneZSerwera || !window.__odczytajZadania || window.__zadaniaZDnia===todayStr()) return true;
+  if(Date.now()-zadOdczytProba>10000){ zadOdczytProba = Date.now(); window.__odczytajZadania(); }
+  return false;
+}
 function renderZadania(el){
-  autoRolloverMonthlyTasks();
-  autoRolloverWeeklyTasks();
+  if(zadaniaZDzis()){ autoRolloverMonthlyTasks(); autoRolloverWeeklyTasks(); }
   clientOpsExtendAllRecurringSeries();
   setTopActions('<button class="btn secondary" onclick="undoZad()">↺ Cofnij</button> <button class="btn" onclick="addTask()">+ Nowe zadanie</button>');
   var html = '<div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px">';
@@ -8207,6 +8214,9 @@ function renderZadania(el){
       }
       if(t.done) return false;
       var d = t.completedAt || t.createdAt;
+      // zaległe od razu widać w bieżącym tygodniu/miesiącu, także zanim data zadania zostanie przestawiona (patrz zadaniaZDzis)
+      if(d && scope==="tydzien" && d<weekDefault[0]) d = weekDefault[0];
+      if(d && scope==="miesiac" && d.slice(0,7)<biezacyMies) d = biezacyMies+"-01";
       if(scope==="tydzien"){ if(d < tydzienOd || d > tydzienDo) return false; }
       if(scope==="miesiac"){ if(!d || d.slice(0,7)!==miesiacVal) return false; }
       return true;
@@ -22032,6 +22042,15 @@ var tasksLastPushed = {}; // id -> JSON.stringify ostatniej wersji faktycznie za
 var tasksPushTimer = null;
 var pendingTasksPush = false;
 var tasksHasSyncedOnce = false;
+// Patrz zadaniaZDzis(): świeży odczyt zadań w karcie otwartej od poprzedniego dnia.
+window.__odczytajZadania = function(){
+  getDocs(tasksCol).then(function(snap){
+    if(snap.metadata.fromCache) return; // bez internetu — spróbujemy przy następnym odświeżeniu widoku
+    window.state.tasks = mergeSnapshotArray(snap, window.state.tasks, tasksLastPushed, pendingTasksPush);
+    window.__zadaniaZDnia = window.todayStr();
+    window.renderAll();
+  }).catch(function(err){ console.warn("Odczyt zadań po zmianie dnia nie powiódł się:", err); });
+};
 function tasksDirtyIds(){
   var ids = [];
   (window.state.tasks||[]).forEach(function(t){
@@ -22445,6 +22464,23 @@ przyStarcie.push(function(){
    [habitsLastPushed, st.habits], [postsLastPushed, st.posts]].forEach(function(p){ stanStartowy.set(p[0], mapaJson(p[1])); });
   stanStartowy.set(drogaLastPushed, mapaJsonPol(st.droga));
 });
+// 2026-12-24 — rekord ma niewysłaną zmianę tutaj, a z serwera przyszła jego nowsza wersja. Dotąd wygrywał cały lokalny rekord
+// i cofał to, co zmieniono na innym urządzeniu. Teraz pole nieruszone lokalnie (takie samo jak w ostatniej wspólnej wersji)
+// bierzemy z serwera. Dzienniki nawyków (log) i odhaczenia tool4arts (t4a) łączymy tak samo wpis po wpisie.
+function dolaczZmianyZSerwera(lokalny, wspolnyJson, serwer){
+  var wspolny = wspolnyJson===undefined ? null : JSON.parse(wspolnyJson);
+  if(!wspolny) return lokalny;
+  var j = mainStateCanonicalJson, mapa = function(x){ return !!x && typeof x==="object" && !Array.isArray(x); };
+  (function polacz(l, w, z){
+    Object.keys(Object.assign({}, w, z)).forEach(function(k){
+      var a = JSON.stringify(l[k])===undefined ? undefined : j({v:l[k]}), b = w[k]===undefined ? undefined : j({v:w[k]}), c = z[k]===undefined ? undefined : j({v:z[k]});
+      if(b===c || a===c) return;
+      if(a===b){ if(c===undefined) delete l[k]; else l[k] = z[k]; }
+      else if((k==="log" || k==="t4a") && mapa(l[k]) && mapa(w[k]) && mapa(z[k])) polacz(l[k], w[k], z[k]);
+    });
+  })(lokalny, wspolny, serwer);
+  return lokalny;
+}
 // 2026-12-22 — czekaNaZapis: rekord usunięty lokalnie, którego usunięcie jeszcze nie poszło (debounce
 // 500ms), nie może wrócić na listę tylko dlatego, że w tym oknie przyszła zmiana z innego urządzenia.
 function mergeSnapshotArray(snap, currentArray, lastPushedMap, czekaNaZapis){
@@ -22461,10 +22497,11 @@ function mergeSnapshotArray(snap, currentArray, lastPushedMap, czekaNaZapis){
   snap.forEach(function(d){
     var data = d.data();
     var usunietyLokalnie = !firstSync && czekaNaZapis && lastPushedMap[d.id]!==undefined && !currentById[d.id];
+    var wspolny = firstSync ? undefined : lastPushedMap[d.id];
     lastPushedMap[d.id] = JSON.stringify(data);
     seen[d.id] = true;
     if(usunietyLokalnie) return;
-    arr.push(dirty[d.id] ? currentById[d.id] : data);
+    arr.push(dirty[d.id] ? dolaczZmianyZSerwera(currentById[d.id], wspolny, data) : data);
   });
   // rekordu nie ma już na serwerze: zapomnij go, inaczej przywrócony na innym urządzeniu wyglądałby jak usunięty tutaj
   Object.keys(lastPushedMap).forEach(function(id){ if(!seen[id]) delete lastPushedMap[id]; });
@@ -22588,10 +22625,11 @@ function makeIdListFirestoreSync(collectionName, getArray, setArray){
     snap.forEach(function(d){
       var data = d.data();
       var usunietyLokalnie = hasSyncedOnce && pending && lastPushed[d.id]!==undefined && !currentById[d.id];
+      var wspolny = hasSyncedOnce ? lastPushed[d.id] : undefined;
       lastPushed[d.id] = JSON.stringify(data);
       seen[d.id] = true;
       if(usunietyLokalnie) return; // patrz mergeSnapshotArray (2026-12-22)
-      arr.push(dirty[d.id] ? currentById[d.id] : data);
+      arr.push(dirty[d.id] ? dolaczZmianyZSerwera(currentById[d.id], wspolny, data) : data);
     });
     Object.keys(lastPushed).forEach(function(id){ if(!seen[id]) delete lastPushed[id]; }); // patrz mergeSnapshotArray
     Object.keys(currentById).forEach(function(id){
@@ -23165,6 +23203,7 @@ function sluchajSerwera(ref, dalej, blad){
     bylSerwer = true; odebrane++;
     if(odebrane!==sluchane) return;
     window.__daneZSerwera = true;
+    window.__zadaniaZDnia = window.todayStr();
     if(zapisPrzedOdczytem) setTimeout(scheduleFirestorePush, 0); // zmiany sprzed odczytu czekały na wysłanie
   }
   return onSnapshot(ref, {includeMetadataChanges:true}, function(snap){
