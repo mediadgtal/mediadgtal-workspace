@@ -3433,6 +3433,7 @@ function saveImieninyExtraModal(){
   if(!state.imieninyExtra) state.imieninyExtra = [];
   if(ctx.id){
     var x = state.imieninyExtra.filter(function(v){return v.id===ctx.id;})[0];
+    if(usunietyWMiedzyczasie(x)) return;
     if(x){ x.name=poleOkna("ieName",name,x.name); x.date=poleOkna("ieDate",date,x.date); x.relation=poleOkna("ieRelation",relation,x.relation); x.notes=poleOkna("ieNotes",notes,x.notes); }
   } else {
     state.imieninyExtra.push({id:uid("imie"), name:name, date:date, relation:relation, notes:notes});
@@ -5489,6 +5490,7 @@ function saveIdeaModal(){
   }
   if(ctx.id){
     var p = state.posts.filter(function(x){return x.id===ctx.id;})[0];
+    if(usunietyWMiedzyczasie(p)) return;
     if(p && trwaWysylanie(p.id)) return;
     var przed = p ? JSON.parse(JSON.stringify(p)) : null;
     if(p) zmienZaplanowany(p, function(){ p.title=title; p.captionFb=captionFb; p.captionIg=captionIg; p.cta=cta; p.brand=brand; p.platform=platform; p.category=category; p.notes=notes;
@@ -7648,6 +7650,7 @@ function saveCardTxModal(){
   var ctx = window.__cardTxModalCtx || {};
   if(ctx.id){
     var t = state.creditCard.transactions.filter(function(x){ return x.id===ctx.id; })[0];
+    if(usunietyWMiedzyczasie(t)) return;
     if(t){
       var przed = Object.assign({}, t);
       t.type=type; t.date=date; t.name=name; t.amount=amount;
@@ -14656,6 +14659,7 @@ function saveMapPinModal(id){
   if(!state.clientMapPins) state.clientMapPins = [];
   if(id){
     var p = state.clientMapPins.filter(function(x){ return x.id===id; })[0];
+    if(usunietyWMiedzyczasie(p)) return;
     if(p){ p.name=poleOkna("mpName",name,p.name); p.city=poleOkna("mpCity",city,p.city); p.category=poleOkna("mpCategory",category,p.category); }
   } else {
     state.clientMapPins.push({id:uid("cmp"), name:name, city:city, category:category, source:"app", mode:clientMapFilter});
@@ -22488,6 +22492,13 @@ function dolaczZmianyZSerwera(lokalny, wspolnyJson, serwer){
       if((k==="t4aDirty" || k==="sheetDirty") && l[k]) return; // „do wysłania do arkusza” dotyczy też tutejszej zmiany, której drugie urządzenie nie wysłało
       if(a===b){ if(c===undefined) delete l[k]; else l[k] = z[k]; }
       else if((k==="log" || k==="t4a") && mapa(l[k]) && mapa(w[k]) && mapa(z[k])) polacz(l[k], w[k], z[k]);
+      else if(k==="recurCompletions" && mapa(l[k]) && mapa(z[k])) polacz(l[k], mapa(w[k])?w[k]:{}, z[k]); // pierwsze odhaczenie: we wspólnej wersji pola jeszcze nie ma
+      else if(k==="repayments" && Array.isArray(l[k]) && Array.isArray(z[k])){ // spłaty długu: łączone po id
+        var poId = function(lista){ var m = {}; (Array.isArray(lista)?lista:[]).forEach(function(r){ if(r && r.id) m[r.id] = r; }); return m; };
+        var razem = poId(l[k]);
+        polacz(razem, poId(w[k]), poId(z[k]));
+        l[k] = Object.keys(razem).map(function(id){ return razem[id]; });
+      }
     });
   })(lokalny, wspolny, serwer);
   return lokalny;
