@@ -7927,7 +7927,7 @@ function financeForceSyncTwoWay(){
             var k = financeSyncKey(e.month, e.category, e.name, e.amount, e.method==="gotowka" ? "gotowka" : "karta");
             currentKeys[k] = (currentKeys[k]||0)+1;
           });
-          var sheetTotal = 0, restoredFromSheet = 0;
+          var sheetTotal = 0, restoredFromSheet = 0, braki = [], bezKwoty = function(k){ return k.replace(/\|[^|]*\|[^|]*$/, ""); };
           (data.valueRanges||[]).forEach(function(vr, idx){
             var tab = monthTabs[idx];
             var parts = tab.split(" "); var ym = parts[1]+"-"+(FINANCE_MONTH_TAB_TO_YM[parts[0]]||"01");
@@ -7941,10 +7941,18 @@ function financeForceSyncTwoWay(){
               else {
                 var entry = {id:uid("fin"), month:ym, category:cat, name:name, amount:financeSyncAmount(amtStr), method:method};
                 if(r[4]) entry.createdAt = r[4];
-                state.financeEntries.push(entry);
-                restoredFromSheet++;
+                braki.push({klucz:bezKwoty(k), entry:entry});
               }
             });
+          });
+          // 2026-12-25 — kwota albo sposób płatności zmienione na innym urządzeniu: arkusz ma jeszcze starą wersję i 🔄 dopisywało ją
+          // jako drugi wpis. Wiersz, dla którego jest tu wpis o tej samej nazwie bez pary w arkuszu, to stara wersja, a nie brak.
+          var bezPary = {};
+          Object.keys(currentKeys).forEach(function(k){ var b = bezKwoty(k); bezPary[b] = (bezPary[b]||0)+currentKeys[k]; });
+          braki.forEach(function(b){
+            if(bezPary[b.klucz]>0){ bezPary[b.klucz]--; return; }
+            state.financeEntries.push(b.entry);
+            restoredFromSheet++;
           });
           if(restoredFromSheet) save(); else scheduleFinanceBackupPush();
           financeVerifyStatus = "done";
