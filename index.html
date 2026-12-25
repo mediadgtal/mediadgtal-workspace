@@ -3073,6 +3073,14 @@ function renderGcalBanner(){
 function dismissGcalBanner(){ window.__gcalBannerDismissed = true; renderGcalBanner(); }
 
 /* ================= DASHBOARD ================= */
+// 2026-12-25 — wydarzenia zapisane bez Google rozpisane na dni, tak jak w Kalendarzu: cykliczne było na Pulpicie tylko w pierwszym tygodniu
+function lokalneWydarzenia(dni){
+  var out = [];
+  dni.forEach(function(d){
+    lokalneWDniu(d).forEach(function(e){ out.push(Object.assign({}, e, {date:d, time: d===e.date || e.recurWeekday!=null ? e.time : null})); });
+  });
+  return out;
+}
 function renderDashboard(el){
   var todayWd = todayWeekdayIdx();
   var today = todayStr();
@@ -3096,8 +3104,8 @@ function renderDashboard(el){
   var gcalConnected = !!(window.__gcalToken && gcalCalendars);
   if(gcalConnected) ensureGCalDashboardEvents();
   var gcalLoadingDash = gcalConnected && !gcalDashboardCache;
-  var eventsSource = gcalConnected && gcalDashboardCache ? gcalDashboardCache.events.concat(state.events.filter(function(e){ return (e.endDate||e.date)>=today; })) : state.events;
-  var todayEvents = eventsSource.filter(function(e){ return e.date === today || (e.endDate && e.date<today && e.endDate>=today); });
+  var eventsSource = gcalConnected && gcalDashboardCache ? gcalDashboardCache.events.concat(lokalneWydarzenia(weekDates.filter(function(d){ return d>=today; }))) : lokalneWydarzenia(weekDates);
+  var todayEvents = eventsSource.filter(function(e){ return e.date === today; });
   var weekEvents = eventsSource.filter(function(e){ return weekDates.indexOf(e.date) !== -1; });
 
   var html = '<div class="card weather-hero" id="weatherHero">'+
@@ -4126,7 +4134,7 @@ function postySetSort(col){
 }
 function postySortValue(p, col){
   if(col==="date") return p.date||"";
-  if(col==="dzien") return p.date ? weekdayShortPl(p.date) : "";
+  if(col==="dzien") return p.date ? String(planWeekdayIdx(p.date)) : ""; // po kolei pon–ndz, nie alfabetycznie
   if(col==="platforma") return p.platform ? POST_PLATFORM_LABEL[p.platform] : "";
   if(col==="marka") return p.brand||"";
   if(col==="etap") return POST_STAGE_LABEL[p.stage]||"";
@@ -4190,6 +4198,7 @@ function ccSetSort(col){
 }
 function ccSortValue(r, col){
   if(col==="date") return r.date||"";
+  if(col==="day") return r.date ? String(planWeekdayIdx(r.date)) : "";
   return (r[col]||"").toString().toLowerCase();
 }
 function contentCalendarTable(rows){
@@ -5166,6 +5175,15 @@ function planSlotDate(monday, slotIdx, st){
   if(d < today && planIsoAddDays(monday,6) >= today) d = today;
   return d;
 }
+// 2026-12-25 — dni bez posta; wcześniej przy poście w piątek planer proponował drugi raz piątek, a nie wolny wtorek
+function planWolneDni(monday, posts, st){
+  var brak = st.perWeek - posts.length, dni = [];
+  if(brak<=0) return [];
+  for(var k=0; k<st.perWeek; k++) dni.push(planSlotDate(monday, k, st));
+  var wolne = dni.filter(function(d){ return !posts.some(function(p){ return p.date===d; }); });
+  while(wolne.length<brak) wolne.push(dni[dni.length-1]);
+  return wolne.slice(-brak);
+}
 function planBufferBanner(brand, compact){
   var b = planBuffer(brand);
   var colors = {ok:["#20302a","#63b58a","✓"], warn:["#3a3020","#e0b060","!"], bad:["#3a2222","#e07a7a","!"]};
@@ -5219,15 +5237,14 @@ function renderPostyPlaner(){
       '<div><b>'+fmtDate(monday)+' – '+fmtDate(sunday)+'</b>'+(isNow?' <span class="tag tag-plan-now">ten tydzień</span>':(w===1?' <span style="color:var(--muted); font-size:12px">następny tydzień</span>':''))+'</div>'+
       '<span style="font-size:12.5px; color:'+(posts.length>=st.perWeek?'#63b58a':'var(--muted)')+'">'+posts.length+' / '+st.perWeek+'</span></div>';
     posts.forEach(function(p){ html += planPostRow(p); });
-    for(var k=posts.length; k<st.perWeek; k++){
-      var sd = planSlotDate(monday, k, st);
+    planWolneDni(monday, posts, st).forEach(function(sd){
       html += '<div class="plan-slot">'+
         '<span style="color:var(--muted)">Wolne miejsce · '+PLAN_WEEKDAYS_SHORT[planWeekdayIdx(sd)]+' '+fmtDate(sd)+'</span>'+
         '<span style="white-space:nowrap">'+
           '<button class="btn small" onclick="openPlanPicker(\''+jsAttrStr(brand)+'\',\''+sd+'\')">Wybierz temat z Bazy</button> '+
           '<button class="btn secondary small" onclick="planNewTopic(\''+jsAttrStr(brand)+'\',\''+sd+'\')">+ Nowy temat</button>'+
         '</span></div>';
-    }
+    });
     html += '</div>';
   }
   html += '<div style="text-align:center; margin:6px 0 20px"><button class="btn secondary small" onclick="planShowMoreWeeks()">Pokaż kolejne tygodnie</button></div>';
@@ -8836,6 +8853,14 @@ function renderKalendarzGrid(el){
   el.innerHTML = html;
   attachPinchZoom("calScrollBox");
 }
+function lokalneWDniu(dstr){
+  var dwd = (new Date(dstr+"T00:00:00").getDay()+6)%7;
+  return state.events.filter(function(e){
+    if(e.date===dstr) return true;
+    if(e.recurWeekday!=null) return e.recurWeekday===dwd && dstr>=e.date;
+    return !!e.endDate && dstr>e.date && dstr<=e.endDate;
+  });
+}
 function calEventsForDay(dstr, gcalEvents){
   var dayEvents;
   if(gcalEvents!==null){
@@ -8844,12 +8869,7 @@ function calEventsForDay(dstr, gcalEvents){
     lokalne.forEach(function(e){ e.title = "📌 "+e.title; });
     dayEvents = gcalEvents.filter(function(e){ return e.date===dstr; });
   } else {
-    var dwd = (new Date(dstr+"T00:00:00").getDay()+6)%7;
-    dayEvents = state.events.filter(function(e){
-      if(e.date===dstr) return true;
-      if(e.recurWeekday!=null) return e.recurWeekday===dwd && dstr>=e.date;
-      return !!e.endDate && dstr>e.date && dstr<=e.endDate;
-    });
+    dayEvents = lokalneWDniu(dstr);
   }
   return (lokalne||[]).concat(dayEvents.map(function(e){
     if(gcalEvents!==null){
@@ -9151,7 +9171,7 @@ function renderAllKeepScroll(scrollBoxId){
     if(box2) box2.scrollLeft = pos;
   }
 }
-var pinchZoomLevels = {nawykiScrollBox:1, klienciScrollBox:1, calScrollBox:1};
+var pinchZoomLevels = {nawykiScrollBox:1, klienciScrollBox:1, t4aCliScrollBox:1, calScrollBox:1};
 function attachPinchZoom(boxId){
   var box = document.getElementById(boxId);
   if(!box) return;
@@ -15397,13 +15417,14 @@ function klienciClientHistory(norm){
     sumaBudzet += r.budzetRekl;
     if(r.okresDni && okresyDni.indexOf(r.okresDni)===-1) okresyDni.push(r.okresDni);
   });
+  var miesiecy = Array.from(new Set(rows.map(function(r){ return r.ym; }))).length; // dwa wpisy w jednym miesiącu to jeden miesiąc
   var notatki = rows.filter(function(r){ return (r.notatki||"").trim(); }).map(function(r){ return {ym:r.ym, text:r.notatki}; });
   return {
     nazwa: nazwa, rows: rows,
-    miesiecy: rows.length,
+    miesiecy: miesiecy,
     sumaWynagrodzenie: sumaWynagrodzenie,
     sumaBudzet: sumaBudzet,
-    sredniBudzet: rows.length ? sumaBudzet/rows.length : 0,
+    sredniBudzet: miesiecy ? sumaBudzet/miesiecy : 0,
     pierwszyYm: rows.length ? rows[0].ym : "",
     ostatniYm: rows.length ? rows[rows.length-1].ym : "",
     okresyDni: okresyDni.sort(function(a,b){ return a-b; }),
@@ -18439,8 +18460,10 @@ function renderStatystyki(el){
   if(showAll || statCats["Zadania"]){
     var periodTasksCreated = state.tasks.filter(function(t){ return !t.deletedAt && matchesPeriod(t.createdAt); });
     var doneInPeriod = state.tasks.filter(function(t){ return matchesPeriod(t.completedAt); });
+    // odhaczenia zadań cyklicznych (każdy dzień osobno) nie mają completedAt i nie były liczone
+    var cykliczne = state.tasks.reduce(function(n,t){ return n + (t.recurWeekday!=null ? Object.keys(t.recurCompletions||{}).filter(function(d){ return t.recurCompletions[d] && matchesPeriod(d); }).length : 0); }, 0);
     html += '<div class="card"><h3>Zadania</h3><table>'+
-      '<tr><td>Ukończone w okresie</td><td style="text-align:right">'+doneInPeriod.length+'</td></tr>'+
+      '<tr><td>Ukończone w okresie</td><td style="text-align:right">'+(doneInPeriod.length+cykliczne)+'</td></tr>'+
       '<tr><td>Utworzone w okresie</td><td style="text-align:right">'+periodTasksCreated.length+'</td></tr>'+
       '<tr><td>Aktualnie otwarte (wszystkie)</td><td style="text-align:right">'+state.tasks.filter(function(t){return !t.done && !t.deletedAt;}).length+'</td></tr>'+
       '</table></div>';
