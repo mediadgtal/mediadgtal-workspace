@@ -9810,12 +9810,14 @@ function toggleClientOpsTask(id){
   }
   clientOpsCompleteTask(id, "");
 }
+// 2026-12-25 — automat wpisuje w opis miesiąc raportu („2026-11”), ale własny opis („wysłać Ani mailem”) zakładał w Wynikach miesiąc o takiej nazwie
+function clientOpsRaportYm(t){ var o = (t.opis||"").trim(); return /^\d{4}-(0[1-9]|1[0-2])$/.test(o) ? o : t.date.slice(0,7); }
 function clientOpsCompleteTask(id, wynik){
   var t = state.clientOps.tasks.filter(function(x){ return x.id===id; })[0];
   if(!t) return;
   t.done = true; t.doneAt = todayStr(); t.result = wynik || "";
   if(t.type==="raport_miesieczny"){
-    var ym = t.opis || t.date.slice(0,7);
+    var ym = clientOpsRaportYm(t);
     var w = clientOpsGetOrCreateWyniki(t.clientId, ym);
     w.raportWyslanyData = todayStr();
     state.clientOps.historia.push({id:uid("coh"), clientId:t.clientId, date:todayStr(), type:"raport_wyslany", text: wynik || ("Raport za "+ym+" wysłany."), taskId:t.id});
@@ -9843,7 +9845,7 @@ function clientOpsBulkCompleteOverdue(clientId){
   overdue.forEach(function(t){
     t.done = true; t.doneAt = t.date; t.result = "";
     if(t.type==="raport_miesieczny"){
-      var ym = t.opis || t.date.slice(0,7);
+      var ym = clientOpsRaportYm(t);
       var w = clientOpsGetOrCreateWyniki(clientId, ym);
       w.raportWyslanyData = t.date;
     } else if(t.type==="kontrola_jakosci_leadow"){
@@ -10078,7 +10080,7 @@ function clientOpsUpdateWynikiField(id, field, value){
   save(); renderAllKeepScroll("coWynikiScroll");
 }
 function clientOpsAddWynikiMonth(clientId){
-  var months = clientOpsWynikiMonthsForClient(clientId).map(function(w){ return w.rokMiesiac; });
+  var months = clientOpsWynikiMonthsForClient(clientId).map(function(w){ return w.rokMiesiac; }).filter(function(m){ return /^\d{4}-\d{2}$/.test(m); });
   var ym = todayStr().slice(0,7);
   if(months.indexOf(ym)===-1){ clientOpsGetOrCreateWyniki(clientId, ym); save(); renderAll(); return; }
   var next = nextMonthKey(months.length ? months.sort()[months.length-1] : ym);
@@ -11322,8 +11324,10 @@ function analyzeClientScreenshot(base64, mediaType){
       "content-type":"application/json"
     },
     body: JSON.stringify({
-      model:"claude-sonnet-4-5",
-      max_tokens:500,
+      // 2026-12-25 — claude-sonnet-4-5 wycofany 30.11.2026 (każda analiza kończyła się błędem). Nowy model myśli przed odpowiedzią i zużywa na to max_tokens, stąd większy limit.
+      model:"claude-sonnet-5-6",
+      max_tokens:4000,
+      output_config:{effort:"low"},
       messages:[{role:"user", content:[
         {type:"image", source:{type:"base64", media_type:mediaType, data:base64}},
         {type:"text", text: CLIENT_SHOT_PROMPT}
