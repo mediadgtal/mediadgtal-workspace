@@ -22204,6 +22204,15 @@ var fbAuthPushTimer = null;
 var pendingFbAuthPush = false;
 var fbAuthHasSyncedOnce = false;
 var fbAuthLastPushedJson = null;
+przyStarcie.push(function(){ fbAuthLastPushedJson = JSON.stringify(window.state.fbAuth||null); }); // do pierwszego odczytu: stan z chwili startu
+// 2026-12-25 — pendingFbAuthPush ustawia KAŻDY zapis (odhaczenie zadania też), więc nie znaczy, że token zmieniono tutaj. Karta bez tokenu
+// albo ze starym kasowała tak dobry token z bazy: „Rozłączono” na wszystkich urządzeniach. Tutejszy zostaje tylko, gdy zmienił się od
+// ostatniej wspólnej wersji, a na serwerze nikt go w tym czasie nie ruszył — albo gdy jest po prostu ważny dłużej niż ten z serwera.
+function fbAuthZostajeLokalny(remote){
+  var j = function(x){ return mainStateCanonicalJson({v:x||null}); }, lokalny = window.state.fbAuth, wspolny = JSON.parse(fbAuthLastPushedJson||"null");
+  if(!pendingFbAuthPush || j(lokalny)===j(wspolny)) return false;
+  return j(remote)===j(wspolny) || !!(lokalny && lokalny.accessToken && (!remote || (lokalny.expiresAt||0)>(remote.expiresAt||0)));
+}
 function scheduleFbAuthFirestorePush(){
   pendingFbAuthPush = true;
   if(fbAuthPushTimer) clearTimeout(fbAuthPushTimer);
@@ -22756,7 +22765,8 @@ function startSync(){
     // tego), ale nic się nie utrwalało i po restarcie znów było "Rozłączono". Nie
     // nadpisujemy lokalnego stanu, jeśli jest coś czekającego na wypchnięcie — zamiast
     // tego domykamy ten zaległy zapis od razu, tak jak zrobiłby to zwykły save().
-    if(!pendingFbAuthPush){
+    // (2026-12-25: „coś czeka” sprawdza fbAuthZostajeLokalny — sama flaga nie wystarcza)
+    if(!fbAuthZostajeLokalny(remoteFbAuth)){
       window.state.fbAuth = remoteFbAuth;
     }
     fbAuthLastPushedJson = JSON.stringify(remoteFbAuth);
