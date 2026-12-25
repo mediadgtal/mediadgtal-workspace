@@ -6341,8 +6341,10 @@ function valueAsOf(stats, iso){
   for(var i=0;i<stats.length;i++){ if(stats[i].date<=iso) v = stats[i].followers; else break; }
   return v;
 }
-function buildChartSeries(stats, range){
+// koniec — ostatni dzień oglądanego okresu (Statystyki); bez niego wykres kończy się dziś
+function buildChartSeries(stats, range, koniec){
   var today = new Date(); today.setHours(0,0,0,0);
+  if(koniec && koniec<today) today = koniec;
   var out = [];
   if(range==="tydzien"){
     var mon = mondayOf(today);
@@ -6504,11 +6506,11 @@ function lineChart(stats){
   var dots = stats.map(function(s,i){
     var placeBelow = (pts[i][1]-padT) < 40;
     var tipY = placeBelow ? pts[i][1]+44 : pts[i][1]-34;
-    var tip = '<g id="stip'+i+'" class="chart-tip" style="display:none">'+
+    var tip = '<g class="chart-tip" style="display:none">'+
       '<rect x="'+(pts[i][0]-30).toFixed(1)+'" y="'+(tipY-18).toFixed(1)+'" width="60" height="26" rx="6" fill="#25232c" stroke="#2a2830"/>'+
       '<text x="'+pts[i][0].toFixed(1)+'" y="'+(tipY-1).toFixed(1)+'" text-anchor="middle" font-size="16" font-weight="800" fill="#cf9b4a">'+s.value+'</text>'+
       '</g>';
-    return tip + '<circle cx="'+pts[i][0].toFixed(1)+'" cy="'+pts[i][1].toFixed(1)+'" r="12" fill="transparent" stroke="none" onmouseenter="showChartTip('+i+')" onmouseleave="hideChartTip()" onclick="showChartTip('+i+')" style="cursor:pointer"/>';
+    return tip + '<circle cx="'+pts[i][0].toFixed(1)+'" cy="'+pts[i][1].toFixed(1)+'" r="12" fill="transparent" stroke="none" onmouseenter="showChartTip(this)" onmouseleave="hideChartTip()" onclick="showChartTip(this)" style="cursor:pointer"/>';
   }).join("");
 
   return '<div class="card" style="padding:16px 12px 6px"><svg viewBox="0 0 '+w+' '+h+'" style="width:100%; height:210px; display:block">'+
@@ -6521,9 +6523,9 @@ function lineChart(stats){
     yLabels + xLabels + dots +
     '</svg></div>';
 }
-function showChartTip(i){
+function showChartTip(punkt){ // dymek stoi tuż przed swoim punktem; wspólne id pokazywało go na pierwszym wykresie strony
   document.querySelectorAll(".chart-tip").forEach(function(e){ e.style.display="none"; });
-  var el = document.getElementById("stip"+i);
+  var el = punkt.previousElementSibling;
   if(el) el.style.display="";
 }
 function hideChartTip(){
@@ -17695,13 +17697,19 @@ function renderStatystyki(el){
       '<tr><td>Wszystkie pomysły</td><td style="text-align:right">'+state.posts.filter(function(p){return !p.deletedAt && p.stage==="pomysl";}).length+'</td></tr>'+
       '</table></div>';
   }
+  // 2026-12-25 — wykres zawsze pokazywał bieżący miesiąc/rok, także po wybraniu wcześniejszego
+  var wykresOkresu = function(stats){
+    var k = periodKey.split("-"), koniec = statPeriod==="miesiac" ? new Date(+k[0], +k[1], 0) : new Date(+k[0], 11, 31);
+    if(stats.length && stats[0].date>dISO(koniec)) return '<div class="empty">Brak pomiarów w tym okresie.</div>';
+    return lineChart(buildChartSeries(stats, statPeriod, koniec));
+  };
   if(showAll || statCats["Instagram"]){
     var ig = state.igAccounts[0];
-    html += '<div class="card"><h3>Instagram</h3>'+lineChart(buildChartSeries(ig.stats, statPeriod))+'</div>';
+    html += '<div class="card"><h3>Instagram</h3>'+wykresOkresu(ig.stats)+'</div>';
   }
   if(showAll || statCats["Facebook"]){
     var fb = state.fbAccounts[0];
-    html += '<div class="card"><h3>Facebook</h3>'+lineChart(buildChartSeries(fb.stats, statPeriod))+'</div>';
+    html += '<div class="card"><h3>Facebook</h3>'+wykresOkresu(fb.stats)+'</div>';
   }
 
   html += '</div>';
