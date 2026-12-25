@@ -6869,8 +6869,10 @@ function valueAsOf(stats, iso){
   for(var i=0;i<stats.length;i++){ if(stats[i].date<=iso) v = stats[i].followers; else break; }
   return v;
 }
-function buildChartSeries(stats, range){
+// koniec — ostatni dzień oglądanego okresu (Statystyki); bez niego wykres kończy się dziś
+function buildChartSeries(stats, range, koniec){
   var today = new Date(); today.setHours(0,0,0,0);
+  if(koniec && koniec<today) today = koniec;
   var out = [];
   if(range==="tydzien"){
     var mon = mondayOf(today);
@@ -7033,11 +7035,11 @@ function lineChart(stats){
   var dots = stats.map(function(s,i){
     var placeBelow = (pts[i][1]-padT) < 40;
     var tipY = placeBelow ? pts[i][1]+44 : pts[i][1]-34;
-    var tip = '<g id="stip'+i+'" class="chart-tip" style="display:none">'+
+    var tip = '<g class="chart-tip" style="display:none">'+
       '<rect x="'+(pts[i][0]-30).toFixed(1)+'" y="'+(tipY-18).toFixed(1)+'" width="60" height="26" rx="6" fill="#25232c" stroke="#2a2830"/>'+
       '<text x="'+pts[i][0].toFixed(1)+'" y="'+(tipY-1).toFixed(1)+'" text-anchor="middle" font-size="16" font-weight="800" fill="#cf9b4a">'+s.value+'</text>'+
       '</g>';
-    return tip + '<circle cx="'+pts[i][0].toFixed(1)+'" cy="'+pts[i][1].toFixed(1)+'" r="12" fill="transparent" stroke="none" onmouseenter="showChartTip('+i+')" onmouseleave="hideChartTip()" onclick="showChartTip('+i+')" style="cursor:pointer"/>';
+    return tip + '<circle cx="'+pts[i][0].toFixed(1)+'" cy="'+pts[i][1].toFixed(1)+'" r="12" fill="transparent" stroke="none" onmouseenter="showChartTip(this)" onmouseleave="hideChartTip()" onclick="showChartTip(this)" style="cursor:pointer"/>';
   }).join("");
 
   return '<div class="card" style="padding:16px 12px 6px"><svg viewBox="0 0 '+w+' '+h+'" style="width:100%; height:210px; display:block">'+
@@ -7050,9 +7052,9 @@ function lineChart(stats){
     yLabels + xLabels + dots +
     '</svg></div>';
 }
-function showChartTip(i){
+function showChartTip(punkt){ // dymek stoi tuż przed swoim punktem; wspólne id pokazywało go na pierwszym wykresie strony
   document.querySelectorAll(".chart-tip").forEach(function(e){ e.style.display="none"; });
-  var el = document.getElementById("stip"+i);
+  var el = punkt.previousElementSibling;
   if(el) el.style.display="";
 }
 function hideChartTip(){
@@ -10440,12 +10442,14 @@ function toggleClientOpsTask(id){
   }
   clientOpsCompleteTask(id, "");
 }
+// 2026-12-25 — automat wpisuje w opis miesiąc raportu („2026-11”), ale własny opis („wysłać Ani mailem”) zakładał w Wynikach miesiąc o takiej nazwie
+function clientOpsRaportYm(t){ var o = (t.opis||"").trim(); return /^\d{4}-(0[1-9]|1[0-2])$/.test(o) ? o : t.date.slice(0,7); }
 function clientOpsCompleteTask(id, wynik){
   var t = state.clientOps.tasks.filter(function(x){ return x.id===id; })[0];
   if(!t) return;
   t.done = true; t.doneAt = todayStr(); t.result = wynik || "";
   if(t.type==="raport_miesieczny"){
-    var ym = t.opis || t.date.slice(0,7);
+    var ym = clientOpsRaportYm(t);
     var w = clientOpsGetOrCreateWyniki(t.clientId, ym);
     w.raportWyslanyData = todayStr();
     state.clientOps.historia.push({id:uid("coh"), clientId:t.clientId, date:todayStr(), type:"raport_wyslany", text: wynik || ("Raport za "+ym+" wysłany."), taskId:t.id});
@@ -10473,7 +10477,7 @@ function clientOpsBulkCompleteOverdue(clientId){
   overdue.forEach(function(t){
     t.done = true; t.doneAt = t.date; t.result = "";
     if(t.type==="raport_miesieczny"){
-      var ym = t.opis || t.date.slice(0,7);
+      var ym = clientOpsRaportYm(t);
       var w = clientOpsGetOrCreateWyniki(clientId, ym);
       w.raportWyslanyData = t.date;
     } else if(t.type==="kontrola_jakosci_leadow"){
@@ -10718,7 +10722,7 @@ function clientOpsUpdateWynikiField(id, field, value){
   save(); renderAllKeepScroll("coWynikiScroll");
 }
 function clientOpsAddWynikiMonth(clientId){
-  var months = clientOpsWynikiMonthsForClient(clientId).map(function(w){ return w.rokMiesiac; });
+  var months = clientOpsWynikiMonthsForClient(clientId).map(function(w){ return w.rokMiesiac; }).filter(function(m){ return /^\d{4}-\d{2}$/.test(m); });
   var ym = todayStr().slice(0,7);
   if(months.indexOf(ym)===-1){ clientOpsGetOrCreateWyniki(clientId, ym); save(); renderAll(); return; }
   var next = nextMonthKey(months.length ? months.sort()[months.length-1] : ym);
@@ -11968,8 +11972,10 @@ function analyzeClientScreenshot(base64, mediaType){
       "content-type":"application/json"
     },
     body: JSON.stringify({
-      model:"claude-sonnet-4-5",
-      max_tokens:500,
+      // 2026-12-25 — claude-sonnet-4-5 wycofany 30.11.2026 (każda analiza kończyła się błędem). Nowy model myśli przed odpowiedzią i zużywa na to max_tokens, stąd większy limit.
+      model:"claude-sonnet-5-6",
+      max_tokens:4000,
+      output_config:{effort:"low"},
       messages:[{role:"user", content:[
         {type:"image", source:{type:"base64", media_type:mediaType, data:base64}},
         {type:"text", text: CLIENT_SHOT_PROMPT}
@@ -18471,13 +18477,19 @@ function renderStatystyki(el){
       '<tr><td>Wszystkie pomysły</td><td style="text-align:right">'+state.posts.filter(function(p){return !p.deletedAt && p.stage==="pomysl";}).length+'</td></tr>'+
       '</table></div>';
   }
+  // 2026-12-25 — wykres zawsze pokazywał bieżący miesiąc/rok, także po wybraniu wcześniejszego
+  var wykresOkresu = function(stats){
+    var k = periodKey.split("-"), koniec = statPeriod==="miesiac" ? new Date(+k[0], +k[1], 0) : new Date(+k[0], 11, 31);
+    if(stats.length && stats[0].date>dISO(koniec)) return '<div class="empty">Brak pomiarów w tym okresie.</div>';
+    return lineChart(buildChartSeries(stats, statPeriod, koniec));
+  };
   if(showAll || statCats["Instagram"]){
     var ig = state.igAccounts[0];
-    html += '<div class="card"><h3>Instagram</h3>'+lineChart(buildChartSeries(ig.stats, statPeriod))+'</div>';
+    html += '<div class="card"><h3>Instagram</h3>'+wykresOkresu(ig.stats)+'</div>';
   }
   if(showAll || statCats["Facebook"]){
     var fb = state.fbAccounts[0];
-    html += '<div class="card"><h3>Facebook</h3>'+lineChart(buildChartSeries(fb.stats, statPeriod))+'</div>';
+    html += '<div class="card"><h3>Facebook</h3>'+wykresOkresu(fb.stats)+'</div>';
   }
 
   html += '</div>';
