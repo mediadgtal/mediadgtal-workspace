@@ -6922,7 +6922,8 @@ function needsWeeklyUpdate(acc){
 function renderSocial(el, platform){
   var accounts = platform==="instagram" ? state.igAccounts : state.fbAccounts;
   var activeId = platform==="instagram" ? igActiveId : fbActiveId;
-  if(!activeId){ activeId = accounts[0].id; if(platform==="instagram") igActiveId=activeId; else fbActiveId=activeId; }
+  if(!accounts.some(function(x){ return x.id===activeId; })){ activeId = accounts[0].id; // też gdy konto usunięto na innym urządzeniu
+    if(platform==="instagram") igActiveId=activeId; else fbActiveId=activeId; }
   var acc = accounts.filter(function(a){return a.id===activeId;})[0] || accounts[0];
 
   var html = '<div class="acc-switch"><select onchange="setActiveAcc(\''+platform+'\', this.value)">';
