@@ -8165,6 +8165,7 @@ function renderZadania(el){
   if(daneZDzis("zadania")){ autoRolloverMonthlyTasks(); autoRolloverWeeklyTasks(); }
   clientOpsExtendAllRecurringSeries();
   setTopActions('<button class="btn secondary" onclick="undoZad()">↺ Cofnij</button> <button class="btn" onclick="addTask()">+ Nowe zadanie</button>');
+  clientOpsPrzedluzBezterminowe();
   var html = '<div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px">';
   html += '<div class="tabsw" style="margin-bottom:0">'+
     '<button class="'+(zadaniaSubview==="zadania"?"active":"")+'" onclick="setZadSub(\'zadania\')">Zadania</button>'+
@@ -9754,6 +9755,41 @@ function coLastBizDay(y, m){
 }
 function coLastDayOfMonth(y, m){ return isoLocal(new Date(y, m+1, 0)); }
 
+/* 2026-12-25 — umowa bezterminowa: zadania miesięczne powstawały na 12 miesięcy przy zapisie klienta i potem się kończyły.
+   Dopisuje tylko terminy PÓŹNIEJSZE niż ostatni istniejący danego typu, więc nie odtwarza usuniętych ani przeniesionych.
+   Stałe id: dwa urządzenia tworzą jeden rekord. 15 s spokoju po zmianie klienta, bo jego zadania przychodzą z chmury osobno. */
+var coBezterminoweStan = {}, coBezterminoweBywale = {};
+function clientOpsPrzedluzBezterminowe(){
+  if(!window.__daneZSerwera) return false;
+  var added = 0;
+  state.clientOps.clients.forEach(function(c){
+    if(c.typUmowy!=="bezterminowa" || c.status==="zakonczony" || c.wypowiedzenieData) return;
+    var ostatni = {};
+    state.clientOps.tasks.forEach(function(t){
+      if(t.clientId!==c.id || !t.auto || !t.date) return;
+      coBezterminoweBywale[c.id+"|"+t.type+"|"+t.date] = true;
+      if(!ostatni[t.type] || t.date>ostatni[t.type]) ostatni[t.type] = t.date;
+    });
+    var json = JSON.stringify(c), stan = coBezterminoweStan[c.id];
+    if(!stan || stan.json!==json){ coBezterminoweStan[c.id] = {json:json, od:Date.now()}; return; }
+    if(Date.now()-stan.od<15000) return;
+    var today = todayStr();
+    clientOpsGenerateTaskCandidates(c).forEach(function(cand){
+      if(CLIENT_OPS_RECURRING_AUTO_TYPES.indexOf(cand.type)===-1 || !ostatni[cand.type]) return;
+      if(cand.date<today || cand.date<=ostatni[cand.type]) return;
+      if(cand.type==="wystawienie_faktury" && cand.date<=coAddDays(ostatni[cand.type],4)) return; // ta sama faktura liczona dawniej do 4 dni obok (patrz regenerateClientOpsAutoTasks)
+      var key = cand.type+"|"+cand.date;
+      if(coBezterminoweBywale[c.id+"|"+key] || (c.coExcludedAutoKeys||[]).indexOf(key)!==-1) return;
+      coBezterminoweBywale[c.id+"|"+key] = true;
+      state.clientOps.tasks.push({id:"cot_"+c.id+"_"+cand.type+"_"+cand.date, clientId:c.id, type:cand.type, title:cand.title, opis:cand.opis,
+        date:cand.date, time:null, done:false, doneAt:null, result:"", auto:true, createdAt:today});
+      added++;
+    });
+  });
+  if(added) save();
+  return added>0;
+}
+
 /* ---- Generator zadań (sekcja 4 + rozszerzenia: zadania początkowe, faktury, umowa bezterminowa) ---- */
 function clientOpsGenerateTaskCandidates(c){
   var out = [];
@@ -9806,7 +9842,7 @@ function clientOpsGenerateTaskCandidates(c){
       var reminder = coAddDays(cycleEnd, -3);
       if(reminder >= start) push("wystawienie_faktury", reminder, "Wystaw fakturę za kolejny miesiąc współpracy (miesiąc rozliczeniowy kończy się "+fmtDate(cycleEnd)+")");
       i++;
-      if(i>36) break; // zabezpieczenie przed nieskończoną pętlą
+      if(i>600) break; // zabezpieczenie przed nieskończoną pętlą (2026-12-25: było 36, więc po 3 latach umowy znikały przypomnienia o fakturze)
     }
   }
 
@@ -9843,9 +9879,11 @@ function clientOpsGenerateTaskCandidates(c){
 }
 function clientOpsGenerateSeriesOccurrences(series){
   var horizon = series.until || coAddMonths((todayStr()>series.startDate?todayStr():series.startDate), 12);
-  var dates = [], cur = series.startDate;
-  while(cur<=horizon && dates.length<104){
+  var dates = [], cur = series.startDate, dzis = todayStr(), przyszle = 0;
+  // 2026-12-25 — limit 104 liczy tylko terminy od dziś; liczony od startu urywał cotygodniowy cykl po 2 latach
+  while(cur<=horizon && przyszle<104){
     dates.push(cur);
+    if(cur>=dzis) przyszle++;
     cur = series.freq==="weekly" ? coAddDays(cur,7) : series.freq==="biweekly" ? coAddDays(cur,14) : coAddMonths(series.startDate, dates.length);
   }
   return dates;
@@ -10067,6 +10105,7 @@ function clientOpsSetKartaTab(t){ clientOpsKartaTab=t; renderAll(); }
 
 function renderClientOps(el){
   clientOpsExtendAllRecurringSeries();
+  clientOpsPrzedluzBezterminowe();
   var topBtns = '<button class="btn secondary" onclick="undoClientOps()">↺ Cofnij</button>';
   topBtns += ' <button class="btn" onclick="openClientOpsClientModal(null)">+ Dodaj klienta</button>';
   setTopActions(topBtns);
