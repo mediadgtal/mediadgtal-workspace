@@ -7282,7 +7282,7 @@ function saveFinanceModal(){
   } else {
     state.financeEntries.push({id:uid("fin"), month:month, category:category, name:name, amount:amount, method:method, createdAt:createdAt});
   }
-  financeSubview = category; financeTab = month;
+  financeSubview = category; financeTab = month; financeYear = +month.slice(0,4);
   closeFinanceModal();
   save(); renderAll();
 }
@@ -7304,7 +7304,7 @@ function advanceFinanceEntryToNextMonth(id){
   if(!e) return;
   var nextYm = nextMonthKey(e.month);
   state.financeEntries.push({id:uid("fin"), month:nextYm, category:e.category, name:e.name, amount:0, method:e.method, createdAt:todayStr()});
-  financeSubview = e.category; financeTab = nextYm;
+  financeSubview = e.category; financeTab = nextYm; financeYear = +nextYm.slice(0,4); // grudzień → styczeń: nagłówek, miesiące i TOTAL zostawały na starym roku
   save(); renderAll();
 }
 
