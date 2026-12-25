@@ -5808,7 +5808,7 @@ function markSzkicReady(){
   var p = state.posts.filter(function(x){return x.id===szkicActiveId;})[0];
   if(!p || trwaWysylanie(p.id)) return;
   zapiszPolaSzkicu(p);
-  if(!p.date){ alert("Ustaw najpierw planowaną datę publikacji, zanim przeniesiesz do Zaplanowanych."); return; }
+  if(!p.date){ saveSzkicBox(); alert("Ustaw najpierw planowaną datę publikacji, zanim przeniesiesz do Zaplanowanych."); return; }
   p.stage = "zaplanowany";
   zapomnijNiezapisane("szkic:"+p.id);
   syncContentCalendarFromPost(p);
