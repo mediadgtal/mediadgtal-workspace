@@ -14441,7 +14441,7 @@ function ensureCitiesGeocoded(names){
   var seen = {};
   names.forEach(function(n){
     var norm = normalizeCityName(n);
-    if(!n || seen[norm]) return;
+    if(!norm || seen[norm]) return; // miasto z samych spacji: pustej nazwy pola Firestore nie przyjmuje i odrzucałby zapis wszystkich ustawień
     seen[norm] = true;
     if(!resolveCityCoords(n) && !cityLookupAttempted(n) && Date.now()-(geocodeBledy[norm]||0)>600000) pending.push(n);
   });
@@ -16038,6 +16038,9 @@ function t4aWKolejce(zadanie){
   }).catch(function(e){ console.error("Kolejka arkusza tool4arts:", e); });
   return t4aKolejka;
 }
+// 2026-12-25 — USER_ENTERED (potrzebne dla linków) działa jak wpisanie ręką: „+48 600…” albo notatka od „+”, „=” to dla Arkuszy błędna formuła
+// (#ERROR!), a „061…” traci zero. Apostrof = zwykły tekst; w komórce go nie widać i przy odczycie nie wraca.
+function t4aDoKomorek(w){ return w.map(function(v){ return typeof v==="string" && /^\s*[=+-]|^0\d/.test(v) && v.indexOf('=HYPERLINK("')!==0 ? "'"+v : v; }); }
 function t4aNazwa(v){ return (v||"").toString().trim().toLowerCase(); }
 // Kontakt mógł zostać podmieniony w state przez synchronizację, zanim przyszła odpowiedź z Google —
 // zapis na starym obiekcie by przepadł, więc zawsze bierzemy aktualny rekord po id.
@@ -16165,7 +16168,7 @@ function crmMergeExistingT4ARow(c, rowNum, row){
   var t = crmGetT4A(c, true);
   c.contactPerson = c.contactPerson || String(row[1]||"");
   c.category = c.category || String(row[2]||"");
-  c.city = c.city || String(row[3]||"");
+  c.city = c.city || String(row[3]||"").trim();
   c.email = c.email || String(row[4]||"");
   c.ig = c.ig || crmT4AExtractUrl(row[5]);
   c.fb = c.fb || crmT4AExtractUrl(row[6]);
@@ -16197,7 +16200,7 @@ function crmT4AZapisany(c, rn, wyslane){
 function crmAppendT4ARow(c, targetRow){
   var wyslane = t4aRowFull(c);
   return t4aFetchJson("/values/"+encodeURIComponent(T4A_SHEET_TAB+"!A"+targetRow+":R"+targetRow)+"?valueInputOption=USER_ENTERED", {
-    method:"PUT", body: JSON.stringify({values:[wyslane]})
+    method:"PUT", body: JSON.stringify({values:[t4aDoKomorek(wyslane)]})
   }).then(function(){
     crmT4AZapisany(c, targetRow, wyslane);
     crmFormatT4ARow(targetRow);
@@ -16237,9 +16240,9 @@ function crmPushT4ARowActual(c, rn){
     return t4aFetchJson("/values:batchUpdate", {
       method:"POST",
       body: JSON.stringify({valueInputOption:"USER_ENTERED", data:[
-        {range:T4A_SHEET_TAB+"!A"+rn+":H"+rn, values:[wyslane.slice(0,8)]},
-        {range:T4A_SHEET_TAB+"!J"+rn+":P"+rn, values:[wyslane.slice(9,16)]},
-        {range:T4A_SHEET_TAB+"!Q"+rn+":R"+rn, values:[wyslane.slice(16,18)]}
+        {range:T4A_SHEET_TAB+"!A"+rn+":H"+rn, values:[t4aDoKomorek(wyslane.slice(0,8))]},
+        {range:T4A_SHEET_TAB+"!J"+rn+":P"+rn, values:[t4aDoKomorek(wyslane.slice(9,16))]},
+        {range:T4A_SHEET_TAB+"!Q"+rn+":R"+rn, values:[t4aDoKomorek(wyslane.slice(16,18))]}
       ]})
     }).then(function(){ crmT4AZapisany(c, rn, wyslane); });
   };
@@ -16485,7 +16488,7 @@ function t4aCliPushRow(r){
     if(!rn) rn = t4aPustyWiersz(rows);
     var wyslane = t4aCliSheetRowValues(r);
     return t4aFetchJson("/values/"+encodeURIComponent(T4ACLI_SHEET_TAB+"!A"+rn+":P"+rn)+"?valueInputOption=USER_ENTERED", {
-      method:"PUT", body: JSON.stringify({values:[wyslane]})
+      method:"PUT", body: JSON.stringify({values:[t4aDoKomorek(wyslane)]})
     }).then(function(){
       r = t4aCliZywy(r);
       r.sheetRow = rn; r.sheetName = t4aNazwa(wyslane[0]); r.sheetCity = normalizeCityName(wyslane[3]); r.sheetMail = t4aNazwa(wyslane[4]);
