@@ -7873,10 +7873,20 @@ function deleteFinanceEntry(id){
   state.financeEntries = state.financeEntries.filter(function(x){ return x.id!==id; });
   save(); renderAll();
 }
+// 2026-12-26 — po „Przenieś dalej” widok od razu pokazuje następny miesiąc, więc drugie z dwóch szybkich kliknięć trafiało
+// w nowy wpis i tworzyło kolejny, jeszcze miesiąc dalej
+function przeniesDalejZaSzybko(){
+  if(Date.now()-(window.__przeniesDalejOstatnio||0) < 600) return true;
+  window.__przeniesDalejOstatnio = Date.now();
+  return false;
+}
 function advanceFinanceEntryToNextMonth(id){
   var e = state.financeEntries.filter(function(x){ return x.id===id; })[0];
   if(!e) return;
+  if(przeniesDalejZaSzybko()) return;
   var nextYm = nextMonthKey(e.month);
+  if(state.financeEntries.some(function(x){ return x.month===nextYm && x.category===e.category && normalizeName(x.name)===normalizeName(e.name); }) &&
+     !confirm('"'+e.name+'" jest już w miesiącu '+nextYm+'. Dodać drugi wpis?')) return;
   state.financeEntries.push({id:uid("fin"), month:nextYm, category:e.category, name:e.name, amount:0, method:e.method, createdAt:todayStr()});
   financeSubview = e.category; financeTab = nextYm; financeYear = +nextYm.slice(0,4); // grudzień → styczeń: nagłówek, miesiące i TOTAL zostawały na starym roku
   save(); renderAll();
@@ -15561,6 +15571,7 @@ function advanceClientToNextMonth(ym, rowId){
   var rows = state.clientsMonthly[ym]||[];
   var r = rows.filter(function(x){ return x.id===rowId; })[0];
   if(!r) return;
+  if(przeniesDalejZaSzybko()) return;
   var nextYm = nextMonthKey(ym);
   if((state.clientsMonthly[nextYm]||[]).some(function(x){ return normalizeName(x.nazwa)===normalizeName(r.nazwa); }) &&
      !confirm('"'+r.nazwa+'" jest już w miesiącu '+nextYm+'. Dodać drugi wpis?')) return;
