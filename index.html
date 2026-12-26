@@ -4536,9 +4536,18 @@ function publishStatusLine(entry){
 function postIsToday(p){ return !p.date || p.date<=todayStr(); }
 // 2026-12-22 — "scheduled" zostaje true także PO publikacji (patrz autoPublishPastPosts), więc po terminie
 // aplikacja dalej proponowała „Anuluj”, a edycja/usunięcie wysyłały kasowanie już opublikowanego posta.
+// 2026-12-26 — godzina publikacji jest polska: telefon w innej strefie uznawał post za opublikowany kilka godzin za wcześnie albo za późno
+function terminPosta(p){
+  var t = new Date(p.date+"T"+p.time);
+  if(isNaN(t)) return t;
+  var naZegarze = Date.UTC(t.getFullYear(), t.getMonth(), t.getDate(), t.getHours(), t.getMinutes());
+  var f = new Intl.DateTimeFormat("en-GB", {timeZone:"Europe/Warsaw", year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hourCycle:"h23"});
+  var przesuniecie = function(ms){ var o = {}; f.formatToParts(new Date(ms)).forEach(function(x){ o[x.type] = +x.value; }); return Date.UTC(o.year, o.month-1, o.day, o.hour, o.minute)-ms; };
+  return new Date(naZegarze - przesuniecie(naZegarze - przesuniecie(naZegarze)));
+}
 function postTerminMinal(p){
   if(!p.date) return false;
-  return p.time ? new Date(p.date+"T"+p.time) <= new Date() : p.date<todayStr();
+  return p.time ? terminPosta(p) <= new Date() : p.date<todayStr();
 }
 // Etap ustawiony ręcznie na „Opublikowany” przed terminem niczego nie odwołuje w Mecie, więc post dalej czeka.
 // Wyjątek: bez godziny, w dniu publikacji — wtedy etap jest jedynym znakiem, że już poszedł.
@@ -4562,7 +4571,7 @@ function igCzekaNaPublikacje(p){
 // Termin właśnie minął, a serwer nie odpisał: „Publikuj teraz” dałoby drugi taki sam post. Czekamy 15 minut.
 function igWlasnieSiePublikuje(p){
   if(!p.igScheduleRequested || !p.date || !p.time) return false;
-  var termin = new Date(p.date+"T"+p.time), od = Date.now()-termin, pr = p.igPublishStatus && p.igPublishStatus.attemptedAt;
+  var termin = terminPosta(p), od = Date.now()-termin, pr = p.igPublishStatus && p.igPublishStatus.attemptedAt;
   return od>=0 && od<15*60000 && !(p.igPublishStatus && p.igPublishStatus.ok) && !(pr && new Date(pr)>=termin);
 }
 function trwaWysylanie(id){
