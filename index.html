@@ -3096,7 +3096,7 @@ function renderDashboard(el){
   });
   var monthTasks = state.tasks.filter(function(t){
     if(t.scope!=="miesiac" || t.deletedAt) return false;
-    if(!t.done) return true;
+    if(!t.done) return ((t.completedAt||t.createdAt)||"").slice(0,7) <= today.slice(0,7); // 2026-12-26 — bez zadań zaplanowanych na kolejne miesiące, jak w zakładce Zadania
     return (t.completedAt||"").slice(0,7) === today.slice(0,7);
   }).sort(function(a,b){ return (a.done?1:0)-(b.done?1:0); });
   var weekDates = currentWeekDates();
@@ -3757,7 +3757,9 @@ function promptSocialStatUpdate(platform){
   var current = hist.length ? hist[hist.length-1].count : null;
   var input = prompt("Aktualna liczba obserwujących — "+SOCIAL_PLATFORM_LABEL[platform]+" ("+dashSocialAccount+")"+(current!=null?" [obecnie: "+current+"]":""), current!=null?String(current):"");
   if(input===null) return;
-  var n = parseInt(String(input).replace(/[^0-9]/g,""), 10);
+  // 2026-12-26 — kafelek pokazuje „12.5K”, a tak wpisana liczba zapisywała się jako 125
+  var skrot = String(input).toLowerCase().replace(/\s/g,"").match(/^(\d+(?:[.,]\d+)?)(k|tys\.?|m|mln\.?)$/);
+  var n = skrot ? Math.round(parseFloat(skrot[1].replace(",","."))*(skrot[2].charAt(0)==="m"?1000000:1000)) : parseInt(String(input).replace(/[^0-9]/g,""), 10);
   if(isNaN(n)) return;
   if(!state.socialStats[dashSocialAccount]) state.socialStats[dashSocialAccount] = {};
   if(!state.socialStats[dashSocialAccount][platform]) state.socialStats[dashSocialAccount][platform] = {history:[]};
