@@ -7296,8 +7296,16 @@ function backupSyncFailed(key, retryFn, markPending, markError){
   } else {
     backupRetryCounts[key] = 0;
     markError();
+    // 2026-12-26 — dłuższa awaria Google: po trzech próbach kopia czekała na następną edycję, choć dymek mówił „ponawiam automatycznie”
+    markPending();
+    backupPozniej(key, retryFn);
     renderAll();
   }
+}
+var backupPozniejTimers = {};
+function backupPozniej(key, fn){
+  clearTimeout(backupPozniejTimers[key]);
+  backupPozniejTimers[key] = setTimeout(fn, 10*60000);
 }
 function backupLastSyncLabel(key){
   var iso = backupLastSyncAt[key];
@@ -8014,8 +8022,8 @@ function ensureFinanceBackupSheet(){
       state.financeBackupSheetUrl = data.spreadsheetUrl || ("https://docs.google.com/spreadsheets/d/"+data.spreadsheetId+"/edit");
       state.financeBackupYear = yr;
       save(); renderAll();
-    }
-  }).catch(function(){ financeBackupCreating = false; });
+    } else backupPozniej("finance-plik", ensureFinanceBackupSheet); // nowy rok: bez pliku kopia stałaby do otwarcia tej zakładki
+  }).catch(function(){ financeBackupCreating = false; backupPozniej("finance-plik", ensureFinanceBackupSheet); });
 }
 function scheduleFinanceBackupPush(){
   if(!window.__daneZSerwera || !window.__gcalToken || !state.financeBackupSheetId) return;
@@ -9521,8 +9529,8 @@ function ensureHabitsBackupSheet(){
       state.habitsBackupYear = yr;
       save();
       renderAll();
-    }
-  }).catch(function(){ habitsBackupCreating = false; });
+    } else backupPozniej("habits-plik", ensureHabitsBackupSheet); // nowy rok: bez pliku kopia stałaby do otwarcia tej zakładki
+  }).catch(function(){ habitsBackupCreating = false; backupPozniej("habits-plik", ensureHabitsBackupSheet); });
 }
 function scheduleHabitsBackupPush(){
   if(!window.__daneZSerwera || !window.__gcalToken || !state.habitsBackupSheetId) return;
@@ -15771,8 +15779,8 @@ function ensureCrmBackupSheet(){
       state.crmBackupSheetUrl = data.spreadsheetUrl || ("https://docs.google.com/spreadsheets/d/"+data.spreadsheetId+"/edit");
       state.crmBackupYear = yr;
       save(); renderAll();
-    }
-  }).catch(function(){ crmBackupCreating = false; });
+    } else backupPozniej("crm-plik", ensureCrmBackupSheet); // nowy rok: bez pliku kopia stałaby do otwarcia tej zakładki
+  }).catch(function(){ crmBackupCreating = false; backupPozniej("crm-plik", ensureCrmBackupSheet); });
 }
 function scheduleCrmBackupPush(){
   if(!window.__daneZSerwera || !window.__gcalToken || !state.crmBackupSheetId) return;
