@@ -8574,6 +8574,9 @@ function renderZadaniaUsuniete(){
 }
 
 /* ================= KALENDARZ ================= */
+// 2026-12-26 — bez timeZone Google oddaje godziny w strefie danego kalendarza (np. udostępnionego przez kogoś z UTC): widać było złą godzinę,
+// a „Zapisz” przesuwał wydarzenie. maxResults: domyślnie przychodzi tylko 250 pierwszych.
+var GCAL_ODCZYT = "&timeZone=Europe%2FWarsaw&maxResults=2500";
 function gcalMonthKey(){ return calYear+"-"+calMonth; }
 function ensureGCalCalendars(){
   if(!window.__gcalToken || gcalCalendars || gcalLoading) return;
@@ -8641,7 +8644,7 @@ function fetchGCalEventsForVisibleMonth(){
   var gridEnd = new Date(gridStart); gridEnd.setDate(gridStart.getDate()+42);
   var timeMin = gridStart.toISOString(), timeMax = gridEnd.toISOString();
   Promise.all(gcalCalendars.map(function(cal){
-    return fetch("https://www.googleapis.com/calendar/v3/calendars/"+encodeURIComponent(cal.id)+"/events?timeMin="+encodeURIComponent(timeMin)+"&timeMax="+encodeURIComponent(timeMax)+"&singleEvents=true&orderBy=startTime", {headers:{Authorization:"Bearer "+window.__gcalToken}})
+    return fetch("https://www.googleapis.com/calendar/v3/calendars/"+encodeURIComponent(cal.id)+"/events?timeMin="+encodeURIComponent(timeMin)+"&timeMax="+encodeURIComponent(timeMax)+"&singleEvents=true&orderBy=startTime"+GCAL_ODCZYT, {headers:{Authorization:"Bearer "+window.__gcalToken}})
       .then(function(r){ if(r.status===401){ window.__gcalToken=null; gcalCalendars=null; throw new Error("401"); } if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
       .then(function(j){
         var out = [];
@@ -8678,7 +8681,7 @@ function ensureGCalDashboardEvents(){
   var lastDay = new Date(weekDates[6]+"T00:00:00"); lastDay.setDate(lastDay.getDate()+1);
   var timeMax = lastDay.toISOString();
   Promise.all(gcalCalendars.map(function(cal){
-    return fetch("https://www.googleapis.com/calendar/v3/calendars/"+encodeURIComponent(cal.id)+"/events?timeMin="+encodeURIComponent(timeMin)+"&timeMax="+encodeURIComponent(timeMax)+"&singleEvents=true&orderBy=startTime", {headers:{Authorization:"Bearer "+window.__gcalToken}})
+    return fetch("https://www.googleapis.com/calendar/v3/calendars/"+encodeURIComponent(cal.id)+"/events?timeMin="+encodeURIComponent(timeMin)+"&timeMax="+encodeURIComponent(timeMax)+"&singleEvents=true&orderBy=startTime"+GCAL_ODCZYT, {headers:{Authorization:"Bearer "+window.__gcalToken}})
       .then(function(r){ if(r.status===401){ window.__gcalToken=null; gcalCalendars=null; throw new Error("401"); } if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
       .then(function(j){
         var out = [];
@@ -8982,8 +8985,12 @@ function saveEventModal(){
   if(useGcal){
     var cal = gcalCalendars.filter(function(c){return c.name===calName;})[0] || gcalCalendars[0];
     var targetCalendarId = ctx.existing ? ctx.calendarId : cal.id;
-    var body = {summary:title};
-    if(time){
+    // 2026-12-26 — wysyłamy tylko to, co zmieniono w oknie: sama zmiana tytułu cofała godzinę przestawioną w międzyczasie w telefonie
+    var nowyTermin = !ctx.existing || ["evmDate","evmTime","evmEndDate","evmEndTime"].some(function(id){ return poleOkna(id, true, false); });
+    var body = !ctx.existing || poleOkna("evmTitle", true, false) ? {summary:title} : {};
+    if(!nowyTermin){
+      if(!body.summary){ closeEventModal(); return; }
+    } else if(time){
       var endDateFinal = endDateIn && endDateIn>=date ? endDateIn : date;
       var endTimeFinal = endTimeIn || (function(){ var p=time.split(":"); var h=(parseInt(p[0],10)+1)%24; return String(h).padStart(2,"0")+":"+p[1]; })();
       if(endDateFinal===date && endTimeFinal<=time){
@@ -8998,7 +9005,7 @@ function saveEventModal(){
       body.start = {date:date};
       body.end = {date: isoLocal(endExclusive)};
     }
-    if(ctx.existing){ // PATCH scala pola: bez wyczyszczenia drugiego rodzaju daty Google odrzuca zmianę całodniowe ↔ z godziną
+    if(ctx.existing && nowyTermin){ // PATCH scala pola: bez wyczyszczenia drugiego rodzaju daty Google odrzuca zmianę całodniowe ↔ z godziną
       if(time){ body.start.date = null; body.end.date = null; } else { body.start.dateTime = null; body.end.dateTime = null; }
     }
     if(isRecur){
