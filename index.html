@@ -7662,6 +7662,7 @@ function openCardTxModal(opts){
     '<button class="btn secondary small" onclick="closeCardTxModal()">Anuluj</button>'+
     '<button class="btn small" onclick="saveCardTxModal()">Zapisz</button>'+
     '</div></div></div>';
+  closeCardTxModal();
   document.body.insertAdjacentHTML("beforeend", html);
   window.__cardTxModalCtx = {id: opts.id||null, start: wartosciOkna("cardTxModal")};
 }
@@ -7726,6 +7727,7 @@ function openDebtModal(opts){
     '<button class="btn secondary small" onclick="closeDebtModal()">Anuluj</button>'+
     '<button class="btn small" onclick="saveDebtModal()">Zapisz</button>'+
     '</div></div></div>';
+  closeDebtModal();
   document.body.insertAdjacentHTML("beforeend", html);
   window.__debtModalCtx = {id: opts.id||null, start: wartosciOkna("debtModal")};
 }
@@ -7774,6 +7776,7 @@ function openRepaymentModal(debtId){
     '<button class="btn secondary small" onclick="closeRepaymentModal()">Anuluj</button>'+
     '<button class="btn small" onclick="saveRepaymentModal()">Zapisz</button>'+
     '</div></div></div>';
+  closeRepaymentModal();
   document.body.insertAdjacentHTML("beforeend", html);
   window.__repaymentModalCtx = {debtId: debtId};
 }
@@ -7833,6 +7836,7 @@ function openFinanceModal(opts){
     '<button class="btn secondary small" onclick="closeFinanceModal()">Anuluj</button>'+
     '<button class="btn small" onclick="saveFinanceModal()">Zapisz</button>'+
     '</div></div></div>';
+  closeFinanceModal(); // 2026-12-26 — spacja/Enter na przycisku pod oknem otwierały drugie takie samo, a „Zapisz” czytał puste pola z tego pod spodem
   document.body.insertAdjacentHTML("beforeend", html);
   window.__financeModalCtx = {id: opts.id||null, start: wartosciOkna("financeModal")};
 }
@@ -10588,6 +10592,7 @@ function openClientOpsExtModal(taskId){
     '<button class="btn secondary small" onclick="clientOpsResolveExtension(\''+taskId+'\',\'negocjacje\')">🤝 W negocjacjach</button>'+
     '<button class="btn danger small" onclick="clientOpsResolveExtension(\''+taskId+'\',\'nieprzedluzone\')">❌ Nie przedłużone</button>'+
     '</div><div class="row" style="justify-content:flex-end; margin-top:14px"><button class="btn secondary small" onclick="closeClientOpsExtModal()">Anuluj</button></div></div></div>';
+  closeClientOpsExtModal();
   document.body.insertAdjacentHTML("beforeend", html);
 }
 function closeClientOpsExtModal(){ var e=document.getElementById("coExtModal"); if(e) e.remove(); }
@@ -10648,6 +10653,7 @@ function openClientOpsTaskModal(clientId, taskId){
     '<button class="btn secondary small" onclick="closeClientOpsTaskModal()">Anuluj</button>'+
     '<button class="btn small" onclick="saveClientOpsTaskModal(\''+clientId+'\''+(isEdit?",'"+taskId+"'":"")+')">Zapisz</button>'+
     '</div></div></div>';
+  closeClientOpsTaskModal();
   document.body.insertAdjacentHTML("beforeend", html);
   window.__coTaskStart = isEdit ? wartosciOkna("coTaskModal") : null;
 }
@@ -10864,6 +10870,7 @@ function openClientOpsReportModal(clientId, wynikId){
     '<button class="btn secondary small" onclick="closeClientOpsReportModal()">Zamknij</button>'+
     '<button class="btn small" onclick="clientOpsCopyReport(\''+wynikId+'\')">📋 Kopiuj</button>'+
     '</div></div></div>';
+  closeClientOpsReportModal();
   document.body.insertAdjacentHTML("beforeend", html);
 }
 function closeClientOpsReportModal(){ var e=document.getElementById("coReportModal"); if(e) e.remove(); }
@@ -10943,6 +10950,7 @@ function openClientOpsSummaryModal(clientId){
     '<button class="btn secondary small" onclick="clientOpsCopyFinalReport(\''+clientId+'\')">📋 Kopiuj jako raport</button>'+
     '<button class="btn secondary small" onclick="closeClientOpsSummaryModal()">Zamknij</button>'+
     '</div></div>';
+  closeClientOpsSummaryModal();
   document.body.insertAdjacentHTML("beforeend", html);
 }
 function closeClientOpsSummaryModal(){ var e=document.getElementById("coSummaryModal"); if(e) e.remove(); }
@@ -10967,6 +10975,7 @@ function openClientOpsMeetingNoteModal(taskId){
     '<button class="btn secondary small" onclick="clientOpsFinishMeeting(\''+taskId+'\', true)">Pomiń (bez notatki)</button>'+
     '<button class="btn small" onclick="clientOpsFinishMeeting(\''+taskId+'\', false)">Zapisz i zakończ</button>'+
     '</div></div></div>';
+  closeClientOpsMeetingModal();
   document.body.insertAdjacentHTML("beforeend", html);
 }
 function closeClientOpsMeetingModal(){ var e=document.getElementById("coMeetingModal"); if(e) e.remove(); }
@@ -15492,6 +15501,7 @@ function openKlientPodsumowanieModal(norm){
     '<div class="row" style="justify-content:flex-end; gap:8px; margin-top:16px">'+
     '<button class="btn secondary small" onclick="closeKlientPodsumowanieModal()">Zamknij</button>'+
     '</div></div></div>';
+  closeKlientPodsumowanieModal();
   document.body.insertAdjacentHTML("beforeend", html);
 }
 function closeKlientPodsumowanieModal(){ var e=document.getElementById("klientPodsumowanieModal"); if(e) e.remove(); }
