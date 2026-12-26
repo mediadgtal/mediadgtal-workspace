@@ -9690,6 +9690,7 @@ function undoKlienci(){
     var r2 = rows2.filter(function(x){return x.id===a.rowId;})[0];
     if(r2) cofnijPola(r2, a, CLIENT_FIELDS.map(function(f){ return f.key; }));
   }
+  usunPinezkePoCofnieciu(a.pin);
   save(); renderAllKeepScroll("klienciScrollBox");
 }
 
@@ -9707,6 +9708,7 @@ function undoT4ACli(){
     var r = (state.t4aClients||[]).filter(function(x){return x.id===a.rowId;})[0];
     if(r){ cofnijPola(r, a, T4A_CLIENT_FIELDS.map(function(f){ return f.key; }).concat("contactId")); t4aCliMarkDirtyAndSync(r); } // cofnięcie ma trafić też do arkusza
   }
+  usunPinezkePoCofnieciu(a.pin);
   save(); renderAllKeepScroll("t4aCliScrollBox");
 }
 
@@ -10096,8 +10098,23 @@ function undoClientOps(){
   var a = clientOpsUndoStack.pop();
   if(!a) return;
   if(a.type==="addClient"){
+    var dodany = state.clientOps.clients.filter(function(x){ return x.id===a.id; })[0];
+    if(dodany && !confirm('Cofnąć dodanie klienta "'+dodany.nazwa+'"? Zniknie razem ze wszystkimi swoimi zadaniami.')) return;
     state.clientOps.clients = state.clientOps.clients.filter(function(x){ return x.id!==a.id; });
     state.clientOps.tasks = state.clientOps.tasks.filter(function(t){ return t.clientId!==a.id; }); // inaczej zostawały jako „(usunięty klient)”
+    // 2026-12-26 — w Klientach zostawał wiersz z kwotą i zawyżał miesiąc; zmieniony później (np. faktura) zostaje
+    if(a.wiersz && state.clientsMonthly[a.wiersz.ym]) state.clientsMonthly[a.wiersz.ym] = state.clientsMonthly[a.wiersz.ym].filter(function(r){
+      return r.id!==a.wiersz.id || CLIENT_FIELDS.some(function(f){ return String(r[f.key]==null?"":r[f.key])!==String(a.wiersz.dane[f.key]==null?"":a.wiersz.dane[f.key]); });
+    });
+    usunPinezkePoCofnieciu(a.pin);
+  } else if(a.type==="toggleTask"){
+    var tT = state.clientOps.tasks.filter(function(x){ return x.id===a.id; })[0];
+    if(tT && a.zrobione && tT.done) clientOpsOdznacz(tT);
+    else if(tT && !a.zrobione && !tT.done){
+      tT.done = true; tT.doneAt = a.doneAt;
+      state.clientOps.historia = state.clientOps.historia.concat(a.slady.historia);
+      a.slady.raporty.forEach(function(id){ state.clientOps.wyniki.forEach(function(w){ if(w.id===id && !w.raportWyslanyData) w.raportWyslanyData = a.doneAt; }); });
+    }
   } else if(a.type==="deleteClient"){
     state.clientOps.clients.splice(a.index, 0, a.client);
     state.clientOps.tasks = state.clientOps.tasks.concat(a.tasks||[]);
@@ -10413,7 +10430,13 @@ function saveClientOpsClientModal(){
   var isNew = !isEdit;
   if(isNew){ state.clientOps.clients.push(c); pushClientOpsUndo({type:"addClient", id:c.id}); }
   if(ctx.przedluzenieZad) state.clientOps.historia.push({id:uid("coh"), clientId:c.id, date:todayStr(), type:"zmiana_umowy", text:"Umowa przedłużona.", taskId:ctx.przedluzenieZad});
-  clientOpsSyncKlienciBilling(c);
+  var pinPrzed = (state.clientMapPins||[]).length;
+  var nowyWiersz = clientOpsSyncKlienciBilling(c);
+  if(isNew){
+    var doCofniecia = clientOpsUndoStack[clientOpsUndoStack.length-1];
+    doCofniecia.pin = nowaPinezka(pinPrzed);
+    if(nowyWiersz) doCofniecia.wiersz = {ym:todayStr().slice(0,7), id:nowyWiersz.id, dane:Object.assign({}, nowyWiersz)};
+  }
   var added = regenerateClientOpsAutoTasks(c.id, {isNew:isNew, poprzedniStart:poprzedniStart, poprzedniKoniec:poprzedniKoniec});
   var koniec = computeKoniecDate(c);
   closeClientOpsClientModal();
@@ -10428,7 +10451,7 @@ function clientOpsSyncKlienciBilling(c){
   if(!state.clientsMonthly[ym]) state.clientsMonthly[ym] = [];
   var rows = state.clientsMonthly[ym];
   var norm = c.nazwa.trim().toLowerCase();
-  var match = rows.filter(function(r){ return (r.nazwa||"").trim().toLowerCase()===norm; })[0];
+  var match = rows.filter(function(r){ return (r.nazwa||"").trim().toLowerCase()===norm; })[0], dopisany = !match;
   if(!match){
     if(c.status==="zakonczony") return; // edycja zakończonego klienta nie dopisuje go do bieżącego miesiąca
     match = mkClient(c.nazwa, c.miasto||"", "", (c.czyBylyKlient?"Kontynuacja":"Nowy"), c.stawkaMc||0, c.budzetReklamowyMc||0, 0, c.okresDni||0, "", c.startKampanii||"", computeKoniecDate(c)||"", "", "", c.notatki||"");
@@ -10443,6 +10466,7 @@ function clientOpsSyncKlienciBilling(c){
     match.statusKlienta = c.status==="zakonczony" ? "Zakończony" : ((c.czyBylyKlient || match.statusKlienta==="Kontynuacja") ? "Kontynuacja" : "Nowy");
   }
   registerClientMapPin(c.nazwa, c.miasto, null, "clientops");
+  return dopisany ? match : null;
 }
 function deleteClientOpsClient(id){
   if(!confirm("Na pewno usunąć tego klienta wraz z jego zadaniami i historią? Można cofnąć przyciskiem \"Cofnij\".")) return;
@@ -10468,11 +10492,30 @@ function clientOpsHistoryTypeForTask(t){
   if(t.type==="rozmowa_telefoniczna" || t.type==="konsultacja_tygodniowa") return "rozmowa";
   return "notatka";
 }
+// 2026-12-26 — odznaczenie zostawiało w historii i w Wynikach „raport wysłany”, a ponowne odhaczenie dopisywało to drugi raz.
+// Usuwa tylko wpisy automatyczne; notatki wpisane ręcznie zostają. Zwraca to, co usunęło (dla „Cofnij”).
+function clientOpsOdznacz(t){
+  var slady = {historia:[], raporty:[]};
+  state.clientOps.historia = state.clientOps.historia.filter(function(h){
+    var auto = h.taskId===t.id && (/^Kontrola jakości leadów wykonana( \(zbiorczo\))?\.$/.test(h.text) || /^Raport za \d{4}-\d{2} wysłany\.$/.test(h.text));
+    if(auto) slady.historia.push(h);
+    return !auto;
+  });
+  if(t.type==="raport_miesieczny"){
+    var ym = clientOpsRaportYm(t);
+    state.clientOps.wyniki.forEach(function(w){
+      if(w.clientId===t.clientId && w.rokMiesiac===ym && w.raportWyslanyData && w.raportWyslanyData===t.doneAt){ w.raportWyslanyData = null; slady.raporty.push(w.id); }
+    });
+  }
+  t.done = false; t.doneAt = null;
+  return slady;
+}
 function toggleClientOpsTask(id){
   var t = state.clientOps.tasks.filter(function(x){ return x.id===id; })[0];
   if(!t) return;
   if(t.done){
-    t.done = false; t.doneAt = null;
+    var bylo = t.doneAt;
+    pushClientOpsUndo({type:"toggleTask", id:id, zrobione:false, doneAt:bylo, slady:clientOpsOdznacz(t)});
     save(); renderAll();
     return;
   }
@@ -10492,6 +10535,7 @@ function clientOpsCompleteTask(id, wynik){
   var t = state.clientOps.tasks.filter(function(x){ return x.id===id; })[0];
   if(!t) return;
   t.done = true; t.doneAt = todayStr(); t.result = wynik || "";
+  pushClientOpsUndo({type:"toggleTask", id:id, zrobione:true});
   if(t.type==="raport_miesieczny"){
     var ym = clientOpsRaportYm(t);
     var w = clientOpsGetOrCreateWyniki(t.clientId, ym);
@@ -14539,6 +14583,20 @@ function normalizeName(s){
     .replace(/ń/g,"n").replace(/ó/g,"o").replace(/ś/g,"s").replace(/ź/g,"z").replace(/ż/g,"z")
     .replace(/\s+/g," ");
 }
+// 2026-12-26 — cofnięcie dodania klienta zostawiało jego pinezkę na mapie. Zostaje, jeśli inny wpis ma tę samą nazwę.
+function usunPinezkePoCofnieciu(id){
+  var pin = id && (state.clientMapPins||[]).filter(function(p){ return p.id===id; })[0];
+  if(!pin) return;
+  var norm = normalizeName(pin.name), nazwy = [];
+  if(pin.mode==="tool4arts") (state.t4aClients||[]).forEach(function(x){ nazwy.push(x.nazwaStudia); });
+  else {
+    Object.keys(state.clientsMonthly||{}).forEach(function(ym){ (state.clientsMonthly[ym]||[]).forEach(function(x){ nazwy.push(x.nazwa); }); });
+    state.clientOps.clients.forEach(function(x){ nazwy.push(x.nazwa); });
+  }
+  if(nazwy.some(function(n){ return normalizeName(n||"")===norm; })) return;
+  state.clientMapPins = state.clientMapPins.filter(function(p){ return p.id!==id; });
+}
+function nowaPinezka(ile){ return (state.clientMapPins||[]).length>ile ? state.clientMapPins[state.clientMapPins.length-1].id : null; }
 function registerClientMapPin(name, city, category, source, targetState, mode){
   var ts = targetState || state;
   name = (name||"").toString().trim();
@@ -15089,7 +15147,9 @@ function saveT4ACliModal(){
       if(!t.client){ t.client = true; linked.t4aDirty = true; ceoAwardClientWonT4a(linked.name); crmSyncT4ARow(linked); }
     }
   } else if(vals.nazwaStudia){
+    var pinPrzed = (state.clientMapPins||[]).length;
     registerClientMapPin(savedRow.nazwaStudia, savedRow.lokalizacja, savedRow.rodzaj, "app", null, "tool4arts");
+    if(t4aCliUndoStack.length) t4aCliUndoStack[t4aCliUndoStack.length-1].pin = nowaPinezka(pinPrzed);
   }
   closeT4ACliModal();
   save(); renderAll();
@@ -15375,7 +15435,9 @@ function saveClientRowModal(){
     pushKlienciUndo({type:"add", ym:ctx.ym, rowId:row.id});
     if(vals.faktura==="Opłacona") syncClientOpsPaymentFromInvoice(row, ctx.ym);
   }
+  var pinPrzed = (state.clientMapPins||[]).length;
   registerClientMapPin(r.nazwa, r.lokalizacja, null, "app"); // z zapisanego wpisu: nazwa mogła się zmienić na innym urządzeniu
+  if(klienciUndoStack.length) klienciUndoStack[klienciUndoStack.length-1].pin = nowaPinezka(pinPrzed);
   closeClientRowModal();
   save(); renderAll();
 }
@@ -15963,7 +16025,7 @@ function crmT4ASendFollowToday(id){
   // podwójne kliknięcie zaliczało też następny kontakt (Przegląd sam przechodzi dalej) albo od razu follow-up 1/3
   if(Date.now()-(window.__t4aWyslanoOstatnio||0) < 600) return;
   window.__t4aWyslanoOstatnio = Date.now();
-  var already = c.lastContact===todayStr();
+  var already = c.lastContact===todayStr(), zapamietaj = crmPamietaj(c);
   if(!c.t4a2SentAt || c.t4a2Stage){
     // pierwsza wiadomość albo powrót po „Follow 30 dni”/innym etapie — nowy cykl 3/7/14
     c.t4a2FirstAt = todayStr();
@@ -15976,6 +16038,7 @@ function crmT4ASendFollowToday(id){
   c.t4a2Stage = "";
   c.t4a2DueDate = "";
   c.lastContact = todayStr();
+  zapamietaj();
   if(!already) ceoAwardXpEvent("outreachSent");
   crmAdvanceReviewAfterTag(c);
   save(); renderAll();
@@ -15984,6 +16047,7 @@ function crmT4ASendFollowToday(id){
 function crmSetT4AFollowStage(id, stageId){
   var c = state.crmContacts.filter(function(x){ return x.id===id; })[0];
   if(!c) return;
+  var zapamietaj = crmPamietaj(c);
   if(c.t4a2Stage===stageId){
     c.t4a2Stage = "";
     c.t4a2DueDate = "";
@@ -15991,6 +16055,7 @@ function crmSetT4AFollowStage(id, stageId){
     c.t4a2Stage = stageId;
     c.t4a2DueDate = (stageId==="follow30") ? crmAddDays(todayStr(), 30) : "";
   }
+  zapamietaj();
   crmAdvanceReviewAfterTag(c);
   save(); renderAll();
   crmRefreshT4AFollowBlock(id);
@@ -16583,10 +16648,12 @@ function crmRefreshT4ABlock(id){
 function crmSetT4AField(id, field, val){
   var c = state.crmContacts.filter(function(x){ return x.id===id; })[0];
   if(!c) return;
+  var zapamietaj = crmPamietaj(c);
   var t = crmGetT4A(c, true);
   var wasClient = !!t.client;
   t[field] = val;
   if(field==="sent" && val && !t.sentDate) t.sentDate = todayStr();
+  zapamietaj();
   c.t4aDirty = true;
   if(field==="client" && val && !wasClient) ceoAwardClientWonT4a(c.name);
   save(); renderAll();
@@ -16736,14 +16803,31 @@ function crmAutoAssignCategories(){
   alert("Przypisano kategorię automatycznie dla "+changes.length+" z "+candidates.length+" kontaktów bez kategorii (na podstawie nazwy). Sprawdź w zakładce Baza i popraw ręcznie, jeśli coś trafiło źle.");
 }
 function pushCrmUndo(a){ crmUndoStack.push(a); if(crmUndoStack.length>50) crmUndoStack.shift(); }
+// 2026-12-26 — zmiany jednym kliknięciem (status, etap, 🔥…) nie trafiały do „Cofnij”, więc cofało się coś wcześniejszego, np. dodanie kontaktu.
+// Wołane przed zmianą; zwraca funkcję do wywołania po zmianie, która zapamiętuje tylko pola naprawdę zmienione.
+function crmPamietaj(c){
+  var przed = JSON.parse(JSON.stringify(c));
+  return function(){
+    var prev = {};
+    Object.keys(Object.assign({}, przed, c)).forEach(function(k){
+      if(!/^t4a(Dirty|Sheet)/.test(k) && JSON.stringify(przed[k])!==JSON.stringify(c[k])) prev[k] = przed[k];
+    });
+    if(!Object.keys(prev).length) return;
+    pushCrmUndo({type:"edit", id:c.id, prev:prev});
+    poEdycji(crmUndoStack, c);
+  };
+}
 function crmUndo(){
   var a = crmUndoStack.pop();
   if(!a) return;
   if(a.type==="add"){
+    var dodany = state.crmContacts.filter(function(c){ return c.id===a.id; })[0];
+    if(dodany && !confirm('Cofnąć dodanie kontaktu "'+dodany.name+'"? Zniknie na stałe, bez Kosza.')) return;
     state.crmContacts = state.crmContacts.filter(function(c){ return c.id!==a.id; });
   } else if(a.type==="edit"){
     var c = state.crmContacts.filter(function(x){ return x.id===a.id; })[0];
     if(c){ cofnijPola(c, a, Object.keys(a.prev));
+      if(crmSubview==="przeglad" && !c.deletedAt) state.crmMeta.reviewIndex = state.crmContacts.indexOf(c); // Przegląd po kliknięciu statusu przeszedł już dalej
       if(c.t4aSheetRow){ c.t4aDirty = true; crmSyncT4ARow(c); } }
   } else if(a.type==="softdelete" || a.type==="restore"){
     var c2 = state.crmContacts.filter(function(x){ return x.id===a.id; })[0];
@@ -16937,7 +17021,7 @@ function saveCrmModal(){
       ig = bezZmian("ig",ig); fb = bezZmian("fb",fb); website = bezZmian("website",website); email = bezZmian("email",email);
       phone = bezZmian("phone",phone); category = bezZmian("category",category); system = bezZmian("system",system);
       if(hot===!!ctx.hot) hot = !!c.hot;
-      pushCrmUndo({type:"edit", id:c.id, prev:{name:c.name, city:c.city, ig:c.ig, fb:c.fb, website:c.website, email:c.email, phone:c.phone, notes:c.notes, category:c.category, system:c.system, contactPerson:c.contactPerson, status:c.status, hot:c.hot, lastContact:c.lastContact}});
+      pushCrmUndo({type:"edit", id:c.id, prev:{name:c.name, city:c.city, ig:c.ig, fb:c.fb, website:c.website, email:c.email, phone:c.phone, notes:c.notes, category:c.category, system:c.system, contactPerson:c.contactPerson, status:c.status, taggedAt:c.taggedAt, hot:c.hot, lastContact:c.lastContact}});
       if((c.status||"") !== status) c.taggedAt = todayStr();
       // Ręczna zmiana daty ostatniego kontaktu — te same reguły XP/cooldown co crmSetLastContact
       // (bez wywoływania jej wprost, żeby nie dublować save()/renderAll() w tym samym zapisie).
@@ -17211,9 +17295,10 @@ function crmJumpFirstUntagged(){
 function crmSetStatus(id, statusId){
   var c = state.crmContacts.filter(function(x){ return x.id===id; })[0];
   if(!c) return;
-  var prevStatus = c.status;
+  var prevStatus = c.status, zapamietaj = crmPamietaj(c);
   c.status = statusId;
   c.taggedAt = todayStr();
+  zapamietaj();
   var filter = state.crmMeta.filter || "all";
   var curIdx = state.crmContacts.indexOf(c);
   var next = crmFindIndex(curIdx, 1, filter);
@@ -17256,8 +17341,9 @@ function dataZPola(el, zapisz, id, teraz){
 function crmSetLastContact(id, val){
   var c = state.crmContacts.filter(function(x){ return x.id===id; })[0];
   if(!c) return;
-  var prevVal = c.lastContact;
+  var prevVal = c.lastContact, zapamietaj = crmPamietaj(c);
   c.lastContact = val;
+  zapamietaj();
   if(val && val!==prevVal && ceoWithin48h(val)){
     ceoAwardXpEvent("outreachSent");
   }
@@ -17266,7 +17352,9 @@ function crmSetLastContact(id, val){
 function crmSetCategory(id, val){
   var c = state.crmContacts.filter(function(x){ return x.id===id; })[0];
   if(!c) return;
+  var zapamietaj = crmPamietaj(c);
   c.category = val;
+  zapamietaj();
   save(); renderAll();
 }
 function crmSetSystem(id, val){
@@ -17563,8 +17651,10 @@ function crmOutreachUndoFollowup(id){
 function crmOutreachReplied(id){
   var c = crmOutreachContact(id);
   if(!c) return;
+  var zapamietaj = crmPamietaj(c);
   c.status = "w_rozmowie";
   c.taggedAt = todayStr();
+  zapamietaj();
   save(); renderAll();
 }
 function crmOutreachFollowupState(c){
@@ -18202,14 +18292,17 @@ function renderCrmBaza(){
 function crmToggleHot(id){
   var c = state.crmContacts.filter(function(x){ return x.id===id; })[0];
   if(!c) return;
+  var zapamietaj = crmPamietaj(c);
   c.hot = !c.hot;
+  zapamietaj();
   save(); renderAll();
 }
 function crmMarkContactedToday(id){
   var c = state.crmContacts.filter(function(x){ return x.id===id; })[0];
   if(!c) return;
-  var already = c.lastContact===todayStr();
+  var already = c.lastContact===todayStr(), zapamietaj = crmPamietaj(c);
   c.lastContact = todayStr();
+  zapamietaj();
   if(!already) ceoAwardXpEvent("outreachSent");
   save(); renderAll();
 }
