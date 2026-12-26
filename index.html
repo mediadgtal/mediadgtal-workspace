@@ -8097,6 +8097,7 @@ function flushFinanceBackupPush(){
   var monthsPresent = Array.from(new Set(
     state.financeEntries.map(function(e){ return e.month; })
   )).filter(function(ym){ return /^\d{4}-\d{2}$/.test(ym||""); }).sort();
+  monthsPresent = miesiaceDoKopii(state.financeBackupSheetId, monthsPresent);
   var catOrder = FINANCE_CATEGORIES.map(function(c){return c[0];});
   function financeMonthGrid(ym){
     var rows = [["Kategoria","Nazwa","Kwota","Sposób płatności","Data dodania"]];
@@ -9460,6 +9461,14 @@ function deleteHabit(id){
   save(); renderAll();
 }
 
+// 2026-12-26 — po usunięciu ostatniego wpisu miesiąca jego zakładka w kopii zostawała ze starą treścią, a „przywróć z kopii” / 🔄 wciągało ją
+// z powrotem. Dokładamy tylko miesiące zapisane wcześniej przez tę kartę: miesiąc, którego brakuje od startu, może być zgubiony i kopia ma go zachować.
+var kopiaMiesiace = {};
+function miesiaceDoKopii(plik, lista){
+  var m = kopiaMiesiace[plik] || (kopiaMiesiace[plik] = {});
+  lista.forEach(function(ym){ m[ym] = true; });
+  return lista.length ? Object.keys(m).sort() : lista;
+}
 /* ---- Kopia zapasowa Nawyków w osobnym arkuszu Google Sheets (nie dotyka arkusza Damiana) ---- */
 var habitsBackupSyncTimer = null;
 var habitsBackupPending = false;
@@ -9502,11 +9511,12 @@ function nawykiRestoreFromBackup(){
         var year = tabTitle.slice(tabTitle.lastIndexOf(" ")+1);
         var rows = (vr.values||[]);
         if(!rows.length) return;
-        var header = rows[0];
+        var header = rows[0], ktory = {}; // dwa nawyki o tej samej nazwie: drugi wiersz to drugi nawyk
         for(var ri=1; ri<rows.length; ri++){
           var row = rows[ri];
           var habitName = row[0];
-          var h = state.habits.filter(function(x){ return x.name===habitName; })[0];
+          ktory[habitName] = (ktory[habitName]||0)+1;
+          var h = state.habits.filter(function(x){ return x.name===habitName; })[ktory[habitName]-1];
           if(!h) continue;
           if(!h.log) h.log = {};
           for(var ci=1; ci<header.length; ci++){
@@ -9609,7 +9619,7 @@ function flushHabitsBackupPush(){
   state.habits.forEach(function(h){
     Object.keys(h.log||{}).filter(wPliku).forEach(function(dateKey){ allMonthsSet[dateKey.slice(0,7)] = true; });
   });
-  var monthList = Object.keys(allMonthsSet).sort();
+  var monthList = miesiaceDoKopii(state.habitsBackupSheetId, Object.keys(allMonthsSet).sort());
   function habitMonthTabName(ym){
     var p = ym.split("-"), y=+p[0], m=+p[1];
     return monthName(m-1)+" "+y;
