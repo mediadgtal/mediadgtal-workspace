@@ -2399,10 +2399,11 @@ var TITLES = {automatyzacje:"Automatyzacje", dashboard:"Pulpit", droga:"Droga", 
 // Kropkę przyjmuje w każdym języku, więc zamień przecinek na nią. Tylko Chrome/Edge: Safari i Firefox nie były sprawdzane.
 if(/Chrome\//.test(navigator.userAgent)) document.addEventListener("beforeinput", function(e){
   var t = e.target, d = e.data;
-  if(!t || t.type!=="number" || !e.cancelable || !d || d.indexOf(",")===-1) return;
+  if(!t || t.type!=="number" || !e.cancelable || !d || !/[,\u2212]/.test(d)) return;
   e.preventDefault();
+  d = d.replace(/\u2212/g,"-"); // długi minus z dokumentów i wyciągów: przeglądarka go pomijała i kwota wychodziła dodatnia
   if(d.lastIndexOf(".")>d.indexOf(",")) d = d.replace(/,/g,""); // „1,234.56” — przecinek dzieli tysiące
-  else d = d.replace(/\./g,"").replace(",","."); // „1.234,56”
+  else if(d.indexOf(",")!==-1) d = d.replace(/\./g,"").replace(",","."); // „1.234,56”
   document.execCommand("insertText", false, d);
 }, true);
 var wcisnieteOd = 0;
@@ -11743,7 +11744,7 @@ function runAudit(){
   var rec = {
     id: uid("audit"), name: name || "", url: url || "",
     targetType: auditDetectTargetType(url), hadScreenshot: !!file,
-    screenshotUrl: "", note: "", status: "wtoku", errorMsg: "", createdAt: todayStr()
+    screenshotUrl: "", note: "", status: "wtoku", errorMsg: "", createdAt: todayStr(), startedAt: Date.now()
   };
   state.audits.unshift(rec);
   auditExpandedId = rec.id;
@@ -11802,7 +11803,7 @@ function deleteAudit(id){
 function rerunAudit(id){
   var rec = state.audits.filter(function(a){ return a.id===id; })[0];
   if(!rec || !rec.url) return;
-  rec.status = "wtoku"; rec.errorMsg = "";
+  rec.status = "wtoku"; rec.errorMsg = ""; rec.startedAt = Date.now();
   save(); renderAll();
   performAudit(rec.url, null, null).then(function(text){
     rec = audytPoId(rec.id) || rec; rec.note = text; rec.status = "gotowy";
@@ -11814,7 +11815,10 @@ function rerunAudit(id){
     save(); renderAll();
   });
 }
+// 2026-12-28 — strona odświeżona w trakcie analizy zostawiała „Analizuję…” na zawsze
+function audytPrzerwany(rec){ return rec.status==="wtoku" && Date.now()-(rec.startedAt||0)>600000; }
 function auditStatusTag(rec){
+  if(audytPrzerwany(rec)) return '<span class="tag" style="background:#3a2226; color:var(--danger)">Przerwany</span>';
   if(rec.status==="wtoku") return '<span class="tag" style="background:#2a2830; color:var(--muted)">Analizuję…</span>';
   if(rec.status==="blad") return '<span class="tag" style="background:#3a2226; color:var(--danger)">Błąd</span>';
   return '<span class="tag" style="background:#20302a; color:#63b58a">Gotowy</span>';
@@ -11858,7 +11862,9 @@ function renderAudyt(el){
       } else if(rec.hadScreenshot){
         html += '<div class="stub-note" style="margin-bottom:10px">Zrzut ekranu wgrywam / niedostępny.</div>';
       }
-      if(rec.status==="wtoku"){
+      if(audytPrzerwany(rec)){
+        html += '<div style="color:var(--danger); font-size:13px; margin-bottom:8px">Analiza została przerwana (np. odświeżeniem strony). '+(rec.url ? 'Uruchom ją ponownie.' : 'Usuń ten audyt i dodaj zrzut jeszcze raz.')+'</div>';
+      } else if(rec.status==="wtoku"){
         html += '<div class="empty">Analizuję…</div>';
       } else if(rec.status==="blad"){
         html += '<div style="color:var(--danger); font-size:13px; margin-bottom:8px">'+escapeHtml(rec.errorMsg||"Błąd audytu.")+'</div>';
@@ -16784,7 +16790,12 @@ function crmImportKlucz(name, city){ return [name, city].map(function(v){ return
 function crmImportJuzSa(){
   var sa = {}, map = crmImportPending.map;
   state.crmContacts.forEach(function(c){ if(!c.deletedAt) sa[crmImportKlucz(c.name, c.city)] = true; });
-  return crmImportPending.dataRows.map(function(r){ return !!sa[crmImportKlucz(r[map.name], map.city!=null ? r[map.city] : "")]; });
+  // 2026-12-28 — szkoła powtórzona w samym pliku też liczy się jako powtórka (od drugiego wiersza)
+  return crmImportPending.dataRows.map(function(r){
+    var k = crmImportKlucz(r[map.name], map.city!=null ? r[map.city] : ""), jest = !!sa[k];
+    if((r[map.name]||"").toString().trim()) sa[k] = true;
+    return jest;
+  });
 }
 function crmConfirmImport(tylkoNowe){
   if(!crmImportPending) return;
@@ -17550,7 +17561,7 @@ function renderCrmImport(){
       '</tbody></table></div>'+
       (p.dataRows.length>5 ? '<div class="empty">…i '+(p.dataRows.length-5)+' więcej</div>' : '')+
       '<div class="row" style="margin-top:14px">'+
-      (powtorki ? '<div style="width:100%; font-size:12.5px; color:var(--accent)">'+powtorki+' z nich jest już w bazie (ta sama nazwa i miasto).</div>'+
+      (powtorki ? '<div style="width:100%; font-size:12.5px; color:var(--accent)">'+powtorki+' z nich jest już w bazie albo powtarza się w pliku (ta sama nazwa i miasto).</div>'+
         (powtorki<p.dataRows.length ? '<button class="btn" onclick="crmConfirmImport(true)">Importuj tylko nowe ('+(p.dataRows.length-powtorki)+')</button>' : '') : '')+
       '<button class="btn'+(powtorki?' secondary':'')+'" onclick="crmConfirmImport()">Importuj '+(powtorki?'mimo to wszystkie ':'')+p.dataRows.length+' kontaktów</button>'+
       '<button class="btn secondary" onclick="crmCancelImport()">Anuluj</button>'+
