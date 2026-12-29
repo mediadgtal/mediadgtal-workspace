@@ -6716,7 +6716,13 @@ function ensureRecurringFirmoweEntries(){
   if(!window.__daneZSerwera) return; // 2026-12-22: przed odczytem z chmury kopiowałoby z niepełnych danych i oznaczało miesiąc jako gotowy
   var curYm = todayStr().slice(0,7);
   if(!state.financeSeededMonths) state.financeSeededMonths = {};
-  if(state.financeSeededMonths[curYm] || !daneZDzis("finanse")) return;
+  if(state.financeSeededMonths[curYm]) return;
+  // 2026-12-29 — tylko zaraz po świeżym odczycie z serwera (po nim widok rysuje się sam). Odczyt z rana nie wystarcza: karta bez zasięgu
+  // nie wie, że drugie urządzenie dopisało już te koszty i ma w nich kwoty, i po powrocie sieci zamieniłaby je na 0.
+  if(window.__odczytajZSerwera && Date.now()-(window.__finanseOdczyt||0)>10000){
+    if(Date.now()-(dzisProba.finanse||0)>10000){ dzisProba.finanse = Date.now(); window.__odczytajZSerwera("finanse"); }
+    return;
+  }
   state.financeSeededMonths[curYm] = true;
   var existingNames = {};
   state.financeEntries.filter(function(e){ return e.month===curYm && e.category==="firmowe"; }).forEach(function(e){ existingNames[e.name]=true; });
@@ -22370,6 +22376,7 @@ window.__odczytajZSerwera = function(co){
     var st = window.state;
     st[k[1]] = mergeSnapshotArray(snap, st[k[1]], k[2], k[3]());
     window.__daneZDnia[co] = window.todayStr();
+    if(co==="finanse") window.__finanseOdczyt = Date.now();
     window.renderAll();
   }).catch(function(err){ console.warn("Odczyt po zmianie dnia ("+co+") nie powiódł się:", err); });
 };
