@@ -6728,7 +6728,10 @@ function ensureRecurringFirmoweEntries(){
     state.financeEntries.filter(function(e){ return e.month===lastYm && e.category==="firmowe"; }).forEach(function(e){
       if(existingNames[e.name]) return;
       existingNames[e.name] = true;
-      state.financeEntries.push({id:uid("fin"), month:curYm, category:"firmowe", name:e.name, amount:0, method:e.method, createdAt:todayStr()});
+      // 2026-12-29 — stałe id (miesiąc+nazwa): dwa urządzenia otwarte naraz 1. dnia miesiąca tworzą jeden wpis, nie dwa
+      var id = "fin_"+curYm+"_"+Array.from(String(e.name||"")).reduce(function(h,z){ return (h*31+z.codePointAt(0))%9007199254; }, 7).toString(36);
+      if(state.financeEntries.some(function(x){ return x.id===id; })) id = uid("fin");
+      state.financeEntries.push({id:id, month:curYm, category:"firmowe", name:e.name, amount:0, method:e.method, createdAt:todayStr()});
     });
   }
   save();
